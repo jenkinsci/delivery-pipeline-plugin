@@ -25,9 +25,11 @@ import hudson.model.AbstractBuild;
 import hudson.model.AbstractProject;
 import hudson.model.Action;
 import hudson.model.AutoCompletionCandidates;
+import hudson.model.BooleanParameterDefinition;
 import hudson.model.BuildListener;
 import hudson.model.Cause;
 import hudson.model.CauseAction;
+import hudson.model.ChoiceParameterDefinition;
 import hudson.model.DependencyGraph;
 import hudson.model.Item;
 import hudson.model.ItemGroup;
@@ -36,8 +38,12 @@ import hudson.model.ParameterDefinition;
 import hudson.model.ParameterValue;
 import hudson.model.ParametersAction;
 import hudson.model.ParametersDefinitionProperty;
+import hudson.model.PasswordParameterDefinition;
 import hudson.model.Project;
+import hudson.model.SimpleParameterDefinition;
+import hudson.model.StringParameterDefinition;
 import hudson.model.TaskListener;
+import hudson.model.TextParameterDefinition;
 import hudson.model.TopLevelItem;
 import hudson.model.listeners.ItemListener;
 import hudson.model.queue.QueueTaskFuture;
@@ -51,6 +57,7 @@ import hudson.util.FormValidation;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 import jenkins.model.DependencyDeclarer;
@@ -60,6 +67,7 @@ import org.kohsuke.stapler.AncestorInPath;
 import org.kohsuke.stapler.DataBoundConstructor;
 import org.kohsuke.stapler.QueryParameter;
 import se.diabol.jenkins.pipeline.freestyle.ManualTriggerProvider;
+import se.diabol.jenkins.pipeline.model.ParameterField;
 
 /**
  * Post-build action that makes other jobs manual steps of the pipeline. They count as downstream of this job, so the
@@ -138,12 +146,27 @@ public class ManualStepTrigger extends Notifier implements DependencyDeclarer {
      * @return the queued build, or null when the project cannot be built
      */
     static QueueTaskFuture<?> start(AbstractProject<?, ?> project, AbstractBuild<?, ?> upstreamBuild) {
+        return start(project, upstreamBuild, Map.of());
+    }
+
+    /**
+     * Starts a build like {@link #start(AbstractProject, AbstractBuild)} does, with the values a person typed into
+     * the view's form taking the place of the upstream build's and the defaults. A typed value is taken only for a
+     * parameter the form can edit; an empty password keeps the value it would have had without the form.
+     *
+     * @throws IllegalArgumentException when a typed value is not one the parameter accepts, such as an unknown choice
+     */
+    static QueueTaskFuture<?> start(AbstractProject<?, ?> project, AbstractBuild<?, ?> upstreamBuild,
+                                    Map<String, String> typed) {
         List<ParameterValue> values = new ArrayList<>();
         ParametersDefinitionProperty definitions = project.getProperty(ParametersDefinitionProperty.class);
         ParametersAction upstreamParameters = upstreamBuild.getAction(ParametersAction.class);
         if (definitions != null) {
             for (ParameterDefinition definition : definitions.getParameterDefinitions()) {
-                ParameterValue value = upstreamParameters == null ? null : upstreamParameters.getParameter(definition.getName());
+                ParameterValue value = typedValue(definition, typed.get(definition.getName()));
+                if (value == null && upstreamParameters != null) {
+                    value = upstreamParameters.getParameter(definition.getName());
+                }
                 if (value == null) {
                     value = definition.getDefaultParameterValue();
                 }
@@ -158,6 +181,97 @@ public class ManualStepTrigger extends Notifier implements DependencyDeclarer {
             actions.add(new ParametersAction(values));
         }
         return project.scheduleBuild2(project.getQuietPeriod(), null, actions);
+    }
+
+    private static ParameterValue typedValue(ParameterDefinition definition, String typed) {
+        if (typed == null || fieldType(definition).equals(FIXED)
+                || typed.isEmpty() && definition instanceof PasswordParameterDefinition) {
+            return null;
+        }
+        return ((SimpleParameterDefinition) definition).createValue(typed);
+    }
+
+    private static final String FIXED = "fixed";
+
+    /** How the view's form edits a parameter of this kind; {@code fixed} for one it cannot. */
+    static String fieldType(ParameterDefinition definition) {
+        if (definition instanceof PasswordParameterDefinition) {
+            return "password";
+        }
+        if (definition instanceof BooleanParameterDefinition) {
+            return "boolean";
+        }
+        if (definition instanceof ChoiceParameterDefinition) {
+            return "choice";
+        }
+        if (definition instanceof TextParameterDefinition) {
+            return "text";
+        }
+        if (definition instanceof StringParameterDefinition) {
+            return "string";
+        }
+        return FIXED;
+    }
+
+    /**
+     * The fields of the form the view opens before it starts a manual step on a parameterized project: one per
+     * parameter, prefilled with the upstream build's value where it has the parameter, else the default. A
+     * password is never prefilled, so that no secret reaches the browser.
+     */
+    static List<ParameterField> formOf(AbstractProject<?, ?> project, AbstractBuild<?, ?> upstreamBuild) {
+        List<ParameterField> fields = new ArrayList<>();
+        ParametersDefinitionProperty definitions = project.getProperty(ParametersDefinitionProperty.class);
+        if (definitions == null) {
+            return fields;
+        }
+        ParametersAction upstreamParameters = upstreamBuild.getAction(ParametersAction.class);
+        for (ParameterDefinition definition : definitions.getParameterDefinitions()) {
+            String type = fieldType(definition);
+            ParameterValue value = upstreamParameters == null ? null : upstreamParameters.getParameter(definition.getName());
+            if (value == null) {
+                value = definition.getDefaultParameterValue();
+            }
+            String text = "";
+            if (value != null && !value.isSensitive() && !type.equals(FIXED)) {
+                Object raw = value.getValue();
+                text = raw == null ? "" : String.valueOf(raw);
+            }
+            List<String> choices = definition instanceof ChoiceParameterDefinition choice ? choice.getChoices() : List.of();
+            fields.add(new ParameterField(definition.getName(), type, text, choices,
+                    Util.fixNull(definition.getDescription())));
+        }
+        return fields;
+    }
+
+    /** Whether this plugin's own manual step leads from the upstream project to the project. */
+    static boolean ownStep(AbstractProject<?, ?> project, AbstractProject<?, ?> upstream) {
+        ManualStepTrigger trigger = upstream.getPublishersList().get(ManualStepTrigger.class);
+        return trigger != null && trigger.triggers(upstream, project);
+    }
+
+    /**
+     * Starts the manual step from the project's upstream build with the values typed into the view's form, after the
+     * same checks as a start without them: the step must lead from the upstream project to the project, the user must
+     * be allowed to build the project, and the upstream build must exist.
+     */
+    static void startWithValues(AbstractProject<?, ?> project, AbstractProject<?, ?> upstream, int upstreamBuild,
+                                Map<String, String> typed) throws PipelineException {
+        project.checkPermission(Item.BUILD);
+        if (!ownStep(project, upstream)) {
+            throw new PipelineException("No manual step that takes parameters leads from " + upstream.getFullName()
+                    + " to " + project.getFullName());
+        }
+        AbstractBuild<?, ?> build = upstream.getBuildByNumber(upstreamBuild);
+        if (build == null) {
+            throw new PipelineException("Build " + upstreamBuild + " of " + upstream.getFullName() + " does not exist");
+        }
+        try {
+            if (start(project, build, typed) == null) {
+                throw new PipelineException("Could not schedule a build of " + project.getFullName());
+            }
+        } catch (IllegalArgumentException e) {
+            throw new PipelineException("A value is not one the parameter accepts: " + e.getMessage());
+        }
     }
 
     @Extension

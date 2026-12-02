@@ -91,12 +91,15 @@ class PipelineRunActionsPageTest {
         DeliveryPipelineView view = view(jenkins, "Slow", "slow");
         view.setAllowAbort(true);
         try (JenkinsRule.WebClient client = jsClient(jenkins)) {
+            // Before the page: fetching the JSON in the same client would leave the page, and its buttons, behind.
+            assertThat(body(jenkins, client, view.getViewUrl() + "api/json"),
+                    containsString("\"url\":\"job/slow/1/consoleFull\""));
             HtmlPage page = render(jenkins, client, view.getViewUrl());
             HtmlElement abort = page.querySelector(".task-abort");
             assertThat("a running task offers the abort button", abort, notNullValue());
             assertThat(page.querySelectorAll(".task-progress-running").size(), is(1));
-            assertThat("a running stage links to the console",
-                    page.<DomElement>querySelector(".stage-task .taskname a").getAttribute("href"), endsWith("/job/slow/1/console"));
+            assertThat("a running stage links to the full console log",
+                    page.<DomElement>querySelector(".stage-task .taskname a").getAttribute("href"), endsWith("/job/slow/1/consoleFull"));
             assertThat(abort.getAttribute("data-project"), is("slow"));
             abort.click();
             waitFor(() -> !run.isBuilding());

@@ -19,9 +19,11 @@ package se.diabol.jenkins.pipeline.flow;
 
 import edu.umd.cs.findbugs.annotations.NonNull;
 import hudson.Extension;
+import hudson.model.InvisibleAction;
 import hudson.model.TaskListener;
 import java.util.Set;
 import org.jenkinsci.plugins.workflow.actions.LabelAction;
+import org.jenkinsci.plugins.workflow.actions.PersistentAction;
 import org.jenkinsci.plugins.workflow.graph.FlowNode;
 import org.jenkinsci.plugins.workflow.steps.BodyExecution;
 import org.jenkinsci.plugins.workflow.steps.BodyExecutionCallback;
@@ -30,11 +32,14 @@ import org.jenkinsci.plugins.workflow.steps.StepContext;
 import org.jenkinsci.plugins.workflow.steps.StepDescriptor;
 import org.jenkinsci.plugins.workflow.steps.StepExecution;
 import org.kohsuke.stapler.DataBoundConstructor;
+import org.kohsuke.stapler.DataBoundSetter;
 
 /**
  * The {@code task} step of 1.x, kept so that Jenkinsfiles that still use it keep running. It runs its body, names
  * its block so that the view shows the block as a task of its stage, as 1.x did, and prints a reminder that a
- * nested {@code stage} does the same without this plugin.
+ * nested {@code stage} does the same without this plugin. An optional {@code description}, as in
+ * {@code task(name: 'Deploy', description: 'Deploys to staging') { ... }}, is shown on the task when the view's
+ * <em>Show task descriptions</em> is on, through the markup formatter like any other task description.
  *
  * @deprecated since 1117; use a nested {@code stage} block instead.
  */
@@ -42,6 +47,7 @@ import org.kohsuke.stapler.DataBoundConstructor;
 public class TaskStep extends Step {
 
     private final String name;
+    private String description;
 
     @DataBoundConstructor
     public TaskStep(String name) {
@@ -55,9 +61,32 @@ public class TaskStep extends Step {
         return name;
     }
 
+    public String getDescription() {
+        return description;
+    }
+
+    @DataBoundSetter
+    public void setDescription(String description) {
+        this.description = description == null || description.isBlank() ? null : description;
+    }
+
     @Override
     public StepExecution start(StepContext context) {
-        return new Execution(context, name);
+        return new Execution(context, name, description);
+    }
+
+    /** The description of a task step's block, kept on the step's node for the view to show. */
+    public static final class DescriptionAction extends InvisibleAction implements PersistentAction {
+
+        private final String description;
+
+        public DescriptionAction(String description) {
+            this.description = description;
+        }
+
+        public String getDescription() {
+            return description;
+        }
     }
 
     private static final class Execution extends StepExecution {
@@ -65,11 +94,13 @@ public class TaskStep extends Step {
         private static final long serialVersionUID = 1L;
 
         private final String name;
+        private final String description;
         private BodyExecution body;
 
-        Execution(StepContext context, String name) {
+        Execution(StepContext context, String name, String description) {
             super(context);
             this.name = name;
+            this.description = description;
         }
 
         @Override
@@ -80,6 +111,9 @@ public class TaskStep extends Step {
             FlowNode node = context.get(FlowNode.class);
             if (node != null) {
                 node.addAction(new LabelAction(name));
+                if (description != null) {
+                    node.addAction(new DescriptionAction(description));
+                }
             }
             body = context.newBodyInvoker().withCallback(BodyExecutionCallback.wrap(context)).start();
             return false;

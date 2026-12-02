@@ -36,11 +36,18 @@ import org.kohsuke.stapler.export.ExportedBean;
  * @param status the stage's own status: for a Pipeline stage that of the whole stage block, which can be worse than
  *               any of its tasks when steps outside them failed or went unstable; null for a stage of a chain of
  *               jobs, whose tasks are builds of their own
+ * @param subPipeline what the stage opens into, when the view opens stages into their sub-pipelines and the stage's
+ *                    builds have one; null otherwise
  */
 @ExportedBean(defaultVisibility = 100)
 public record Stage(@Exported String id, @Exported String name, @Exported int row, @Exported int column,
                     @Exported String version, @Exported List<Task> tasks, @Exported List<String> downstream,
-                    @Exported Status status) {
+                    @Exported Status status, @Exported SubPipeline subPipeline) {
+
+    public Stage(String id, String name, int row, int column, String version, List<Task> tasks, List<String> downstream,
+                 Status status) {
+        this(id, name, row, column, version, tasks, downstream, status, null);
+    }
 
     public Stage {
         tasks = List.copyOf(tasks);
@@ -48,11 +55,16 @@ public record Stage(@Exported String id, @Exported String name, @Exported int ro
     }
 
     public Stage withPosition(int row, int column) {
-        return new Stage(id, name, row, column, version, tasks, downstream, status);
+        return new Stage(id, name, row, column, version, tasks, downstream, status, subPipeline);
     }
 
     public Stage withTasks(List<Task> tasks, String version) {
-        return new Stage(id, name, row, column, version, tasks, downstream, status);
+        return new Stage(id, name, row, column, version, tasks, downstream, status, subPipeline);
+    }
+
+    /** The same stage opening into the given sub-pipeline, or into none. */
+    public Stage withSubPipeline(SubPipeline subPipeline) {
+        return new Stage(id, name, row, column, version, tasks, downstream, status, subPipeline);
     }
 
     /** The same stage with only the task details the view shows. */
@@ -64,6 +76,6 @@ public record Stage(@Exported String id, @Exported String name, @Exported int ro
             changed |= filteredTask != task;
             filtered.add(filteredTask);
         }
-        return changed ? new Stage(id, name, row, column, version, filtered, downstream, status) : this;
+        return changed ? new Stage(id, name, row, column, version, filtered, downstream, status, subPipeline) : this;
     }
 }

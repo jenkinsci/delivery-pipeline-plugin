@@ -15,6 +15,9 @@
         <f:entry title="${%Show aggregated pipeline}" field="showAggregatedPipeline">
             <f:checkbox/>
         </f:entry>
+        <f:entry title="${%Open stages into their sub-pipelines}" field="showSubPipelines">
+            <f:checkbox/>
+        </f:entry>
         <f:entry title="${%Columns}" field="noOfColumns">
             <f:select/>
         </f:entry>
@@ -37,6 +40,9 @@
             <f:checkbox/>
         </f:entry>
         <f:entry title="${%Show total build time}" field="showTotalBuildTime">
+            <f:checkbox/>
+        </f:entry>
+        <f:entry title="${%Show build parameters}" field="showParameters">
             <f:checkbox/>
         </f:entry>
         <f:entry title="${%Show test results}" field="showTestResults">

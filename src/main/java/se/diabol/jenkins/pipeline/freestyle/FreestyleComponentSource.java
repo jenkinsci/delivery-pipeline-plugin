@@ -236,7 +236,7 @@ public class FreestyleComponentSource extends ComponentSource {
                 item == null ? 0 : item.getInQueueSince(), false, first.getFullName(), null, false,
                 item == null ? List.of() : Triggers.of(item.getCauses()), List.of(), List.of(), 0, 0, List.of(),
                 List.of(), stagesFor(chain, null, settings),
-                item == null ? Status.idle() : Status.queued(item.getInQueueSince()));
+                Status.queued(item));
     }
 
     private static List<Stage> stagesFor(Chain chain, AbstractBuild<?, ?> firstBuild, ViewSettings settings) {
@@ -275,7 +275,7 @@ public class FreestyleComponentSource extends ComponentSource {
             }
             List<Task> tasks = new ArrayList<>();
             for (ChainGraph.Node node : template.nodes()) {
-                AbstractBuild<?, ?> build = version == null ? null : chain.index().buildOf(node.project(), version);
+                AbstractBuild<?, ?> build = version == null ? null : chain.index().newestBuildOf(node.project(), version);
                 boolean queued = build == null && node.project().isInQueue();
                 Status status = Statuses.of(node.project(), build, queued);
                 tasks.add(taskOf(node, build, status, settings, null, false));
@@ -296,7 +296,7 @@ public class FreestyleComponentSource extends ComponentSource {
         }
         String url = project.getUrl();
         if (build != null) {
-            url = status.type() == StatusType.RUNNING ? build.getUrl() + "console" : build.getUrl();
+            url = status.type() == StatusType.RUNNING ? build.getUrl() + "consoleFull" : build.getUrl();
         }
         String description = null;
         if (settings.showDescription()) {

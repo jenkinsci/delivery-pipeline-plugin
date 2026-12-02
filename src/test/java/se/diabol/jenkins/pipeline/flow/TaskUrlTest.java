@@ -35,8 +35,8 @@ class TaskUrlTest {
     }
 
     @Test
-    void withoutItARunningTaskLinksToTheConsoleAndAFinishedOneToTheRun() {
-        assertThat(FlowStages.taskUrl("job/app/12/", null, "27", true), is("job/app/12/console"));
+    void withoutItARunningTaskLinksToTheFullConsoleAndAFinishedOneToTheRun() {
+        assertThat(FlowStages.taskUrl("job/app/12/", null, "27", true), is("job/app/12/consoleFull"));
         assertThat(FlowStages.taskUrl("job/app/12/", null, "27", false), is("job/app/12/"));
     }
 }

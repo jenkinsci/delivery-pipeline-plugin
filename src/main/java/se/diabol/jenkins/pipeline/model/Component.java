@@ -47,6 +47,11 @@ public record Component(@Exported String name, @Exported int index, @Exported Jo
         this(name, index, firstJob, paging, pipelines, error, null);
     }
 
+    /** The same component with other pipelines. */
+    public Component withPipelines(List<Pipeline> pipelines) {
+        return new Component(name, index, firstJob, paging, pipelines, error, consolidated);
+    }
+
     public static Component failed(String name, int index, String error) {
         return new Component(name, index, null, null, List.of(), error);
     }

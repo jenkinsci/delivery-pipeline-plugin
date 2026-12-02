@@ -18,6 +18,7 @@ If not, see <http://www.gnu.org/licenses/>.
 package se.diabol.jenkins.pipeline.consolidated;
 
 import hudson.model.Job;
+import hudson.model.Queue;
 import hudson.security.ACL;
 import hudson.security.ACLContext;
 import java.util.ArrayList;
@@ -306,7 +307,8 @@ public final class ConsolidatedComponent {
     private static Status statusOf(Entry entry) {
         StatusType type = entry.getStatus();
         if (type == StatusType.QUEUED) {
-            return Status.queued(entry.getSince());
+            Queue.Item item = Jenkins.get().getQueue().getItem(entry.queueId());
+            return Status.queued(entry.getSince(), item == null ? null : item.getWhy());
         }
         if (type == StatusType.RUNNING) {
             return Status.running(entry.getSince(), entry.getEstimate());

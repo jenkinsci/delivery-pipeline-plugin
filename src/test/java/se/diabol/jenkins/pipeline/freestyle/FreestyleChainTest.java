@@ -22,6 +22,7 @@ import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.is;
+import static org.hamcrest.Matchers.notNullValue;
 import static org.hamcrest.Matchers.nullValue;
 
 import hudson.matrix.Axis;
@@ -38,6 +39,7 @@ import org.junit.jupiter.api.Test;
 import org.jvnet.hudson.test.FailureBuilder;
 import org.jvnet.hudson.test.JenkinsRule;
 import org.jvnet.hudson.test.junit.jupiter.WithJenkins;
+import se.diabol.jenkins.pipeline.ManualStepTrigger;
 import se.diabol.jenkins.pipeline.PipelineProperty;
 import se.diabol.jenkins.pipeline.model.Component;
 import se.diabol.jenkins.pipeline.model.Pipeline;
@@ -60,7 +62,7 @@ class FreestyleChainTest {
 
     private static ViewSettings settings(int instances, boolean aggregated) {
         return new ViewSettings(instances, 1, 5, true, aggregated, true, true, true, true, true, true, false, true,
-                true, true, true);
+                true, true, true, false);
     }
 
     private Component resolve(String name, FreeStyleProject first, FreeStyleProject last, boolean showUpstream,
@@ -253,5 +255,56 @@ class FreestyleChainTest {
         assertThat("deploy's own build belongs to no pipeline",
                 taskOf(first, "deploy").buildNumber(), nullValue());
         assertThat(taskOf(first, "deploy").status().type(), is(StatusType.IDLE));
+    }
+
+    /**
+     * JENKINS-30100: in A -> B (manual) -> C (manual) -> D, rebuilding B from the view must leave C and D as not yet
+     * run for that pipeline. The rebuilt B carries the old one's upstream cause, so it joins the same pipeline, but
+     * C's and D's builds descend from the old B and are not the pipeline's any more.
+     */
+    @Test
+    void rebuildingATaskResetsTheTasksAfterIt() throws Exception {
+        FreeStyleProject a = jenkins.createFreeStyleProject("a");
+        FreeStyleProject b = jenkins.createFreeStyleProject("b");
+        FreeStyleProject c = jenkins.createFreeStyleProject("c");
+        a.getPublishersList().add(new ManualStepTrigger("b"));
+        b.getPublishersList().add(new ManualStepTrigger("c"));
+        jenkins.getInstance().rebuildDependencyGraph();
+        chain("c", "d");
+        FreestyleComponentSource source = new FreestyleComponentSource();
+
+        jenkins.buildAndAssertSuccess(a);
+        jenkins.waitUntilNoActivity();
+        source.triggerManual(b, a, 1, Jenkins.get());
+        jenkins.waitUntilNoActivity();
+        source.triggerManual(c, b, 1, Jenkins.get());
+        jenkins.waitUntilNoActivity();
+
+        Pipeline before = resolve("Comp", a, null, false, settings(1, false), 1).pipelines().get(0);
+        assertThat(taskOf(before, "b").buildNumber(), is(1));
+        assertThat(taskOf(before, "c").buildNumber(), is(1));
+        assertThat(taskOf(before, "d").buildNumber(), is(1));
+
+        source.rebuild(b, 1);
+        jenkins.waitUntilNoActivity();
+        assertThat(b.getLastBuild().getNumber(), is(2));
+
+        Pipeline after = resolve("Comp", a, null, false, settings(1, false), 1).pipelines().get(0);
+        assertThat("the rebuilt task stays in the same pipeline", after.id(), is("a#1"));
+        assertThat(taskOf(after, "b").buildNumber(), is(2));
+        assertThat("C ran after the old B, not the rebuilt one", taskOf(after, "c").buildNumber(), nullValue());
+        assertThat(taskOf(after, "c").status().type(), is(StatusType.IDLE));
+        assertThat(taskOf(after, "d").buildNumber(), nullValue());
+        assertThat(taskOf(after, "d").status().type(), is(StatusType.IDLE));
+        Task cTask = taskOf(after, "c");
+        assertThat(cTask.manual(), notNullValue());
+        assertThat("C is offered again, from the rebuilt B", cTask.manual().upstreamBuild(), is(2));
+        assertThat(cTask.manual().enabled(), is(true));
+
+        source.triggerManual(c, b, 2, Jenkins.get());
+        jenkins.waitUntilNoActivity();
+        Pipeline rerun = resolve("Comp", a, null, false, settings(1, false), 1).pipelines().get(0);
+        assertThat(taskOf(rerun, "c").buildNumber(), is(2));
+        assertThat(taskOf(rerun, "d").buildNumber(), is(2));
     }
 }
