@@ -18,11 +18,13 @@ If not, see <http://www.gnu.org/licenses/>.
 package se.diabol.jenkins.pipeline.flow;
 
 import hudson.model.Action;
+import hudson.model.Queue;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.TimeoutException;
+import org.jenkinsci.plugins.workflow.actions.QueueItemAction;
 import org.jenkinsci.plugins.workflow.actions.ThreadNameAction;
 import org.jenkinsci.plugins.workflow.graph.BlockEndNode;
 import org.jenkinsci.plugins.workflow.graph.BlockStartNode;
@@ -33,6 +35,7 @@ import org.jenkinsci.plugins.workflow.support.steps.input.InputAction;
 import org.jenkinsci.plugins.workflow.support.steps.input.InputStepExecution;
 import se.diabol.jenkins.pipeline.details.TaskDetailsContributor;
 import se.diabol.jenkins.pipeline.freestyle.Statuses;
+import se.diabol.jenkins.pipeline.freestyle.Templates;
 import se.diabol.jenkins.pipeline.model.Stage;
 import se.diabol.jenkins.pipeline.model.Status;
 import se.diabol.jenkins.pipeline.model.StatusType;
@@ -65,11 +68,12 @@ final class FlowStages {
             List<FlowNode> nodes = FlowGraph.nodesOf(stageStart, allNodes, stageStarts);
             List<Task> tasks = nestedTasks(run, stageStart, nodes, allNodes, previous, restartable, console);
             if (tasks.isEmpty()) {
-                tasks.add(task(run, stageStart, timing.name(), timing, previous, timing.name(), restartable, console));
+                tasks.add(task(run, stageStart, nodes, timing.name(), timing, previous, timing.name(), restartable,
+                        console));
             }
             List<String> downstream = i + 1 < stageStarts.size() ? List.of(stageStarts.get(i + 1).getId()) : List.of();
             stages.add(new Stage(stageStart.getId(), timing.name(), 0, i, null, tasks, downstream,
-                    statusOf(timing, previous, timing.name(), timing.name())));
+                    waitingOr(statusOf(timing, previous, timing.name(), timing.name()), tasks)));
         }
         if (stages.isEmpty()) {
             stages.add(wholeRun(run, allNodes, previous, restartable, console));
@@ -81,14 +85,16 @@ final class FlowStages {
      * A run without stages, as a scripted Pipeline of plain steps is, shown as one stage named after its job whose
      * tasks are the run's parallel branches, or else the run itself as one task the way a chained job without a
      * stage name is, with the run's status, its test results and its link. A run that is still starting when the
-     * previous run had stages is shown as starting instead: its stages are yet to come.
+     * previous run had stages is shown as starting instead: its stages are yet to come. It is queued while its
+     * {@code node} step waits for an executor, as a Declarative Pipeline's top-level agent does before any stage.
      */
     private static Stage wholeRun(WorkflowRun run, List<FlowNode> allNodes, FlowRuns.Analysis previous,
                                   Set<String> restartable, String console) {
         WorkflowJob job = run.getParent();
         if (run.isBuilding() && previous != null && !previous.pipeline().stages().isEmpty()) {
             Task starting = new Task("starting", "Starting", run.getUrl(), job.getFullName(), run.getNumber(),
-                    Status.running(run.getTimeInMillis(), run.getEstimatedDuration()), null, false, null, false, null,
+                    queuedOr(Status.running(run.getTimeInMillis(), run.getEstimatedDuration()), allNodes), null,
+                    false, null, false, null,
                     null, List.of(), List.of(), List.of(), List.of());
             return new Stage("starting", job.getDisplayName(), 0, 0, null, List.of(starting), List.of(),
                     starting.status());
@@ -96,15 +102,51 @@ final class FlowStages {
         List<Task> tasks = allNodes.isEmpty() ? new ArrayList<>()
                 : nestedTasks(run, allNodes.get(0), allNodes, allNodes, previous, restartable, console);
         if (tasks.isEmpty()) {
-            Status status = runStatus(run);
+            Status status = queuedOr(runStatus(run), allNodes);
             boolean requiresInput = status.type() == StatusType.PAUSED_PENDING_INPUT;
-            tasks.add(new Task("run", job.getDisplayName(),
-                    taskUrl(run.getUrl(), null, null, status.type() == StatusType.RUNNING), job.getFullName(),
+            tasks.add(new Task("run", job.getDisplayName(), taskUrl(run.getUrl(), null, null, inProgress(status)),
+                    job.getFullName(),
                     run.getNumber(), status, null, false, null, requiresInput,
                     requiresInput ? inputUrlOf(run, "run") : null, null, TaskDetailsContributor.testsOf(run),
                     List.of(), List.of(), List.of()));
         }
-        return new Stage("run", job.getDisplayName(), 0, 0, null, tasks, List.of(), runStatus(run));
+        return new Stage("run", job.getDisplayName(), 0, 0, null, tasks, List.of(),
+                waitingOr(runStatus(run), tasks));
+    }
+
+    /**
+     * A block whose {@code node} step waits in the queue for an executor is queued, with the queue's reason, which
+     * the flow graph does not know; the graph calls the block queued or in progress.
+     */
+    static Status queuedOr(Status status, List<FlowNode> nodes) {
+        if (status.type() != StatusType.RUNNING && status.type() != StatusType.QUEUED) {
+            return status;
+        }
+        for (FlowNode node : nodes) {
+            Queue.Item item = QueueItemAction.getQueueItem(node);
+            if (item != null) {
+                return Status.queued(item);
+            }
+        }
+        return status;
+    }
+
+    /** A running or queued stage is queued, as its task says, while none of its tasks runs and one waits. */
+    private static Status waitingOr(Status status, List<Task> tasks) {
+        if (status.type() != StatusType.RUNNING && status.type() != StatusType.QUEUED) {
+            return status;
+        }
+        Status waiting = null;
+        for (Task task : tasks) {
+            StatusType type = task.status().type();
+            if (type.isActive()) {
+                return status;
+            }
+            if (type == StatusType.QUEUED && waiting == null) {
+                waiting = task.status();
+            }
+        }
+        return waiting == null ? status : waiting;
     }
 
     /** The status of a run as a whole: waiting at an input step, running, or finished with its result. */
@@ -137,8 +179,8 @@ final class FlowStages {
             FlowRuns.StageTiming timing = FlowRuns.timingOf(run, block, last, FlowGraph.nodeAfter(allNodes, last));
             ThreadNameAction branch = block.getAction(ThreadNameAction.class);
             String name = branch != null && !FlowGraph.isStage(block) ? branch.getThreadName() : block.getDisplayName();
-            result.add(task(run, block, cellName(taskName(block, name, stageStart)), timing, previous,
-                    stageStart.getDisplayName(), restartable, console));
+            result.add(task(run, block, FlowGraph.enclosedBy(nodes, block), cellName(taskName(block, name, stageStart)),
+                    timing, previous, stageStart.getDisplayName(), restartable, console));
         }
         return result;
     }
@@ -228,31 +270,40 @@ final class FlowStages {
      * to the console and a finished one to the run; its test results are the ones recorded inside the block; a
      * rebuild of it restarts the run from its top-level stage, when the run can be restarted from there; when it
      * waits at an input step with parameters, the task links to the input page instead of offering the proceed
-     * button.
+     * button. While its {@code node} step waits for an executor it is queued, with the queue's reason. A block of
+     * the deprecated task step given a description carries it, through the markup formatter.
      */
-    private static Task task(WorkflowRun run, FlowNode node, String name, FlowRuns.StageTiming timing,
-                             FlowRuns.Analysis previous, String parentStageName, Set<String> restartable,
-                             String console) {
-        Status status = statusOf(timing, previous, name, parentStageName);
+    @SuppressWarnings("deprecation")
+    private static Task task(WorkflowRun run, FlowNode node, List<FlowNode> nodes, String name,
+                             FlowRuns.StageTiming timing, FlowRuns.Analysis previous, String parentStageName,
+                             Set<String> restartable, String console) {
+        Status status = queuedOr(statusOf(timing, previous, name, parentStageName), nodes);
         String restart = restartable.contains(parentStageName) ? parentStageName : null;
         boolean requiresInput = status.type() == StatusType.PAUSED_PENDING_INPUT;
         // the console page addresses blocks; a legacy stage step without a block is not among its nodes
         String url = taskUrl(run.getUrl(), node instanceof BlockStartNode ? console : null, consoleNodeOf(node),
-                status.type() == StatusType.RUNNING);
+                inProgress(status));
+        TaskStep.DescriptionAction described = node.getAction(TaskStep.DescriptionAction.class);
+        String description = described == null ? null : Templates.toHtml(described.getDescription());
         return new Task(node.getId(), name, url, run.getParent().getFullName(), run.getNumber(), status,
-                null, restart != null, restart, requiresInput, requiresInput ? inputUrlOf(run, node.getId()) : null, null,
+                description, restart != null, restart, requiresInput, requiresInput ? inputUrlOf(run, node.getId()) : null, null,
                 TaskDetailsContributor.testsOf(run, node.getId()), List.of(), List.of(), List.of());
+    }
+
+    /** Whether a task's console has something to show: it runs, or its run waits in the queue for an executor. */
+    private static boolean inProgress(Status status) {
+        return status.type() == StatusType.RUNNING || status.type() == StatusType.QUEUED;
     }
 
     /**
      * Where a task links to: the run's Pipeline Graph View console opened on the task's node when that plugin
-     * provides one, else the run's console while the task runs and the run page otherwise.
+     * provides one, else the run's full console log while the task runs and the run page otherwise.
      */
     static String taskUrl(String runUrl, String consoleUrlName, String nodeId, boolean running) {
         if (consoleUrlName != null) {
             return runUrl + consoleUrlName + "/?selected-node=" + nodeId;
         }
-        return running ? runUrl + "console" : runUrl;
+        return running ? runUrl + "consoleFull" : runUrl;
     }
 
     /**

@@ -74,7 +74,7 @@ class ManualStepTriggerTest {
 
     private Task deployTask() throws Exception {
         ViewSettings settings = new ViewSettings(1, 1, 5, false, false, false, false, false, false, false, false,
-                false, true, true, true, true);
+                false, true, true, true, true, false);
         Component component = new FreestyleComponentSource().resolve(new ComponentRequest("Comp", 1, build, null,
                 false, Jenkins.get(), settings, 1, false));
         assertThat(component.error(), nullValue());
@@ -111,6 +111,9 @@ class ManualStepTriggerTest {
             assertThat(manual.getAttribute("data-upstream"), is("build"));
             assertThat(manual.getAttribute("data-build"), is("1"));
             manual.click();
+            // deploy has parameters: the form opens first, prefilled; submitted untouched it starts the same build
+            PageTestSupport.waitFor(() -> page.querySelector(".dpp-parameters-submit") != null);
+            ((HtmlElement) page.querySelector(".dpp-parameters-submit")).click();
             PageTestSupport.waitFor(() -> deploy.getLastBuild() != null || !jenkins.getInstance().getQueue().isEmpty());
             assertThat(PageTestSupport.errorText(page), not(containsString("Could not")));
         }

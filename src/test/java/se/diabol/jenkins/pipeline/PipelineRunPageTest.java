@@ -252,8 +252,8 @@ class PipelineRunPageTest {
                 HtmlPage page = render(jenkins, client, freshView.getViewUrl());
                 assertThat("a first run with no stage yet is the run itself", taskNames(page), contains("fresh"));
                 assertThat(page.querySelectorAll(".task-progress-running").size(), is(1));
-                assertThat("a running run links to its console",
-                        page.<DomElement>querySelector(".stage-task .taskname a").getAttribute("href"), endsWith("/job/fresh/1/console"));
+                assertThat("a running run links to its full console log",
+                        page.<DomElement>querySelector(".stage-task .taskname a").getAttribute("href"), endsWith("/job/fresh/1/consoleFull"));
                 page = render(jenkins, client, lateView.getViewUrl());
                 assertThat("a run whose previous run had stages is still starting", taskNames(page), contains("Starting"));
             }

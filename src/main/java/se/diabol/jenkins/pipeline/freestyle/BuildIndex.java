@@ -111,8 +111,48 @@ final class BuildIndex {
         return first;
     }
 
-    /** The newest build of the project that was started, directly or through other jobs, by the given first build. */
+    /**
+     * The project's build in the pipeline of the given first build: the newest build it started, directly or through
+     * other jobs, provided that build descends from the pipeline's current build of the job upstream of it. A task
+     * rebuilt from the view keeps the old build's upstream cause and joins the same pipeline, so the builds that the
+     * old one led to still trace back to the first build; they are not the pipeline's any more, and the tasks after a
+     * rebuilt one show as not yet run (JENKINS-30100).
+     */
     AbstractBuild<?, ?> buildOf(AbstractProject<?, ?> project, AbstractBuild<?, ?> firstBuild) {
+        AbstractBuild<?, ?> build = newestBuildOf(project, firstBuild);
+        return build == null || descendsFromCurrent(build, firstBuild) ? build : null;
+    }
+
+    /**
+     * Whether the build's upstream build in the chain is the one the pipeline now shows for that job. A build with no
+     * upstream cause in the chain, or one naming a job that is not itself a task of the chain, is taken as it is.
+     */
+    private boolean descendsFromCurrent(AbstractBuild<?, ?> build, AbstractBuild<?, ?> firstBuild) {
+        if (build == firstBuild) {
+            return true;
+        }
+        for (Cause cause : build.getCauses()) {
+            if (cause instanceof Cause.UpstreamCause upstream) {
+                String name = upstream.getUpstreamProject();
+                if (name.equals(first.getFullName()) || chainJobs == null || !chainJobs.contains(name)) {
+                    return true;
+                }
+                AbstractProject<?, ?> upstreamProject = Jenkins.get().getItemByFullName(name, AbstractProject.class);
+                if (upstreamProject == null) {
+                    return true;
+                }
+                AbstractBuild<?, ?> current = buildOf(upstreamProject, firstBuild);
+                return current != null && current.getNumber() == upstream.getUpstreamBuild();
+            }
+        }
+        return true;
+    }
+
+    /**
+     * The newest build of the project that was started, directly or through other jobs, by the given first build,
+     * whether or not a rebuild upstream of it has since replaced it: what the aggregated pipeline shows.
+     */
+    AbstractBuild<?, ?> newestBuildOf(AbstractProject<?, ?> project, AbstractBuild<?, ?> firstBuild) {
         if (firstBuild == null) {
             return null;
         }

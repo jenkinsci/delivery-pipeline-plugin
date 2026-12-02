@@ -156,30 +156,30 @@ public final class FlowRuns {
      */
     static Pipeline queued(WorkflowJob job, Queue.Item item) {
         long since = item.getInQueueSince();
+        Status queued = Status.queued(item);
         Analysis previous = lastFinished(job);
         List<Stage> stages = new ArrayList<>();
         if (previous == null || previous.pipeline().stages().isEmpty()) {
-            Task task = new Task("queued", "Queued", job.getUrl(), job.getFullName(), null, Status.queued(since), null,
+            Task task = new Task("queued", "Queued", job.getUrl(), job.getFullName(), null, queued, null,
                     false, null, false, null, null, List.of(), List.of(), List.of(), List.of());
-            stages.add(new Stage("queued", job.getDisplayName(), 0, 0, null, List.of(task), List.of(),
-                    Status.queued(since)));
+            stages.add(new Stage("queued", job.getDisplayName(), 0, 0, null, List.of(task), List.of(), queued));
         } else {
             boolean first = true;
             for (Stage stage : previous.pipeline().stages()) {
                 List<Task> tasks = new ArrayList<>();
                 for (Task task : stage.tasks()) {
                     tasks.add(new Task(task.id(), task.name(), job.getUrl(), job.getFullName(), null,
-                            first ? Status.queued(since) : Status.idle(), null, false, null, false, null, null,
+                            first ? queued : Status.idle(), null, false, null, false, null, null,
                             List.of(), List.of(), List.of(), task.downstream()));
                 }
                 stages.add(new Stage(stage.id(), stage.name(), stage.row(), stage.column(), null, tasks,
-                        stage.downstream(), first ? Status.queued(since) : Status.idle()));
+                        stage.downstream(), first ? queued : Status.idle()));
                 first = false;
             }
         }
         return new Pipeline(job.getFullName() + "#queued", "#" + job.getNextBuildNumber(), since, false,
                 job.getFullName(), null, false, Triggers.of(item.getCauses()), List.of(), List.of(), 0, 0, List.of(),
-                List.of(), stages, Status.queued(since));
+                List.of(), stages, queued);
     }
 
     /** Status and timing of a top-level stage. */

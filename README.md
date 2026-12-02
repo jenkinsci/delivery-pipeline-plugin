@@ -92,7 +92,10 @@ scripts keep working; what changed is underneath and around them.
   nested inside a branch shows its inner branches as tasks, named the same way. A run without any stage, as a
   scripted Pipeline of plain steps is, is shown as its parallel branches, or else as one task named after its job,
   the way a chained job without a stage name is. No `task` step is needed; the step of 1.x is deprecated but still
-  works, shows its block as a task as before, and prints a reminder to use a nested `stage`.
+  works, shows its block as a task as before, and prints a reminder to use a nested `stage`. It now takes an
+  optional `description` argument, as in `task(name: 'Deploy', description: 'Deploys to staging') { ... }`, shown in
+  the panel under the task when the view's *Show task descriptions* is on, through the markup formatter like a job
+  description; `task('Deploy')` works as before (JENKINS-61682).
 - The view model is a set of immutable records with one documented JSON contract, served by `<view>/api/json`
   (see `se.diabol.jenkins.pipeline.model`). The page script renders that JSON; it uses no third-party libraries
   and no page globals, works under a Content-Security-Policy and follows the Jenkins theme, dark themes included.
@@ -100,6 +103,11 @@ scripts keep working; what changed is underneath and around them.
   changes or a job is reconfigured, so many wall boards polling the same view cost little more than one.
 - Actions the page posts (start, manual trigger, rebuild, abort, proceed input) are checked on the server against the
   view's settings and the user's permissions; buttons only appear for users who may use them.
+- Rebuilding a task of a chain of jobs starts a new build in the same pipeline, and the jobs downstream of it show as
+  not yet run in that pipeline until the new build triggers them again; a manual step after it is offered again from
+  the new build. The aggregated pipeline still shows the newest build that reached each stage.
+- A running task, of a chain of jobs or of a Pipeline, links to its full console log (`consoleFull`) rather than the
+  console page, which Jenkins cuts short for a long log.
 - Task descriptions are rendered through the markup formatter configured for Jenkins, exactly like job
   descriptions. To use HTML in description templates, configure a formatter that allows it (for example the
   OWASP Markup Formatter plugin with "Safe HTML").
@@ -116,18 +124,32 @@ scripts keep working; what changed is underneath and around them.
   since only that page can collect them; one without parameters is proceeded from the view.
 - When the Pipeline Graph View plugin is installed (it is one of the plugins a fresh Jenkins suggests), every stage,
   nested stage and parallel branch links to its own log in that plugin's console page. Without it, a running stage
-  links to the run's console and a finished one to the run.
+  links to the run's full console log (`consoleFull`) and a finished one to the run.
 - A Pipeline that starts other jobs with the `build` step shows the runs it started as part of the same pipeline:
   their stages follow the stage that started them, named "job: stage", on the first row with room, with an arrow
   from that stage, and the runs they start in turn follow them. A started job that is not a Pipeline brings the
   chain of jobs downstream of it, laid out as a component of that job would show it. A chained job that triggers a
   Pipeline job, through the core build trigger, the Parameterized Trigger plugin or the Pipeline job's own "build
   after other projects" trigger, is followed into that run the same way, in components of chained jobs too, so
-  chains of jobs and Pipeline runs mix freely. A run still waiting in the queue is a queued task; one cancelled
-  before it started is left out. The `build` step part needs the
+  chains of jobs and Pipeline runs mix freely. A run still waiting in the queue is a queued task, which says why it
+  waits and for how long, as does a stage whose `node` step waits for an executor; one cancelled before it started
+  is left out. The `build` step part needs the
   Pipeline: Build Step plugin, part of the suggested set, at version 539 (December 2023) or newer, which records the
   started runs; with an older one the runs stay separate. As with chains of jobs, everyone who can see the view sees
   every job the chain reaches; acting on one still needs the permission on that job.
+- With *Open stages into their sub-pipelines* (`showSubPipelines`), the runs a stage started are not drawn after it:
+  the run keeps its own stages, and a stage whose runs have a sub-pipeline shows one dot per lane of it. Clicking the
+  stage opens the sub-pipeline under the run's stages, at full width, with the stage's name and its run in the title;
+  clicking it again closes it, and one is open at a time. A stage's sub-pipeline is, in order:
+  1. the pipeline a `SubPipelineAction` on one of the stage's runs names, a first job and a build of it, drawn as a
+     component of that job would draw it (stages as columns, a row per lane, with the runs it started);
+  2. else the builds the stage's runs started, by the `build` step, a trigger or their upstream cause, one row each;
+  3. else, when the stage started more than one run, those runs, one row each.
+
+  A Pipeline names its sub-pipeline with the `subPipeline` step, `subPipeline job: 'relay-head', build: 12`; a
+  plugin or a system script adds the action itself, `run.replaceAction(new SubPipelineAction('relay-head', 12))`.
+  Job DSL's `deliveryPipelineView` has no method for the option yet: set it with
+  `configure { it / showSubPipelines(true) }`.
 - The aggregated row, in which every stage shows the latest version that reached it, is drawn for Pipeline
   components too. It is laid out like the newest run that completed its stages, since a failed scripted run stops at
   the failing stage, and each stage shows the newest run in which it ran, with that run's display name as the
@@ -144,6 +166,16 @@ scripts keep working; what changed is underneath and around them.
   (promotions, promotion-triggered jobs), Warnings Next Generation (static analysis results), Parameterized Trigger
   (blocking sub-projects, Pipeline jobs it triggers), Pipeline: Declarative (restart from stage), Pipeline Graph View (a log per stage),
   Pipeline: Build Step (the runs a `build` step started, as a chain).
+- `?component=N&run=B` opens the view on one pipeline run: component N (counted in the order the view is
+  configured) and the pipeline its first job's build B started, or run B of a Pipeline job, even after newer runs
+  have pushed it off the first page. The link icon next to each run's heading copies that address, ready to paste
+  into a pull request; `api/json` answers the same parameters with only that run.
+- A manual step on a job with parameters opens a form before it starts the build, prefilled from the upstream
+  build and the job's defaults, so a value can be typed in; the build keeps its upstream cause and stays part of
+  the pipeline instance.
+- With *Show build parameters* (`showParameters`), each pipeline instance lists the parameters its first build ran
+  with under its heading, as `NAME=value`. Sensitive values, such as passwords, show as `********` and are masked in
+  `api/json` too, so they never reach the browser.
 
 A component can also name a multibranch project, or any folder: it becomes one pipeline per job inside, named
 "component / branch", the primary branch first. A regular expression such as `app/(.*)` still picks branches by name.
@@ -152,7 +184,7 @@ A component can also name a multibranch project, or any folder: it becomes one p
 
 - Custom CSS URLs (`embeddedCss`, `fullScreenCss`) and themes: the view follows the Jenkins theme instead.
 - `showAvatars`, `linkRelative` and `linkToConsoleLog`: links are always relative to the Jenkins root and running
-  tasks always link to their console.
+  tasks always link to their full console log (`consoleFull`).
 - The aggregated change log (`showAggregatedChanges`, `aggregatedChangesGroupingPattern`).
 - The Dashboard View portlet.
 
@@ -205,6 +237,14 @@ deliveryPipelineView('Ancestry') {
 Job names may be full names, as above, or relative to the view's folder; the configuration form keeps them as
 they are stored.
 
+*Show build parameters* lists, under each pipeline instance's heading, the parameters its first build ran with, as
+`NAME=value`; a sensitive value, such as a password, is masked as `********` in the page and in `api/json` alike. From
+Job DSL: `configure { it / showParameters(true) }`.
+
+*Sorting* orders the components as configured, by title (A to Z), by title descending (Z to A, so `V_2` before
+`V_1`), by last activity, or with failed pipelines first. Job DSL's `sorting(...)` knows no descending order yet:
+set it with `configure { it / sorting('se.diabol.jenkins.pipeline.sort.NameDescendingComparator') }`.
+
 Manually triggered tasks
 ------------------------
 
@@ -212,7 +252,11 @@ Add the *Delivery Pipeline manual step* post-build action to a job and list the 
 show up downstream of the job in the view, nothing starts them automatically, and with *Allow manual triggers*
 enabled each one gets a play button once the upstream build has finished, for users who may build it. The build
 that is started gets the upstream build's parameters where the job defines them, the job's defaults for the rest,
-and belongs to the same pipeline instance. From Job DSL:
+and belongs to the same pipeline instance. When the job has parameters, the play button first opens a form prefilled
+with those values (a password field starts empty and, left empty, keeps its value); *Build* starts the job with what
+was typed, still as part of the same pipeline instance. The values are posted to `<view>/manualStep` as
+`value.<NAME>`, with the same permission and CSRF checks as the button without a form. The Build Pipeline plugin's
+manual trigger starts at once, as before, since it cannot take typed values. From Job DSL:
 
 ```groovy
 job('build') {
@@ -306,7 +350,8 @@ The JSON API
 `<view>/api/json` returns the components with their pipelines, stages and tasks, plus the view's settings. The
 contract is documented in the `se.diabol.jenkins.pipeline.model` package. Timestamps are epoch milliseconds,
 durations are milliseconds and URLs are relative to the Jenkins root. The page polls this endpoint every
-*update interval* seconds.
+*update interval* seconds. It takes the page's parameters: `page` and `component` page one component's pipelines,
+`fullscreen=true` switches paging off, and `component=N&run=B` answers with component N holding only run B.
 
 Performance and caching
 -----------------------

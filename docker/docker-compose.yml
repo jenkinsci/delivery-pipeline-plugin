@@ -15,6 +15,10 @@ services:
     volumes:
       - ..:/workspace
       - ${MAVEN_REPO:-./.m2}:/var/maven/.m2
+    # a writable home around the mounted repository: as a bind mount's parent /var/maven would be root's, and the
+    # hpi plugin's test-hpl goal, which writes ~/.jenkins-hpl-map, would log an AccessDeniedException as the user
+    tmpfs:
+      - /var/maven
     command: ["mvn", "-B", "-ntp", "-DskipTests", "package"]
 
   jenkins:

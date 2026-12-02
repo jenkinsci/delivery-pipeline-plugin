@@ -4,6 +4,35 @@ Release notes are generated on GitHub for every release:
 
 <https://github.com/jenkinsci/delivery-pipeline-plugin/releases/>
 
+### Unreleased
+
+- **A stage opens into its sub-pipeline.** With the view's new *Open stages into their sub-pipelines* option, a
+  Pipeline run's stages stay its own and the runs each stage started open under the stage graph on a click: the
+  pipeline a `SubPipelineAction` (public API, and the `subPipeline` step) on the stage's run names, or else the builds
+  that run started, one row each. The stage's box shows one dot per lane. `api/json` gains `subPipeline` on stages
+  and `showSubPipelines` in the settings.
+- **Rebuilding a task resets the tasks after it** (JENKINS-30100). In a chain of jobs, the tasks downstream of a
+  rebuilt task now show as not yet run for that pipeline, and a manual step after it is offered again from the new
+  build, instead of keeping the results of the builds the old one led to. The aggregated pipeline still shows the
+  newest build that reached each stage.
+- **A running task links to the full console log** (JENKINS-63418). Running tasks of chained jobs and of Pipeline
+  runs link to `<run>/consoleFull` instead of `<run>/console`, which Jenkins truncates for long logs; with the
+  Pipeline Graph View plugin installed, stages still link to its console page.
+- **A link to one pipeline run** (JENKINS-25891). `?component=N&run=B` opens the view on component N's pipeline
+  started by its first job's build B, or on run B of a Pipeline job, even once newer runs have pushed it off the first
+  page; a link icon beside each run's heading copies that address. `api/json` takes the same parameters.
+- **Build parameters on each pipeline** (JENKINS-34362). With the new *Show build parameters* option
+  (`showParameters`), each pipeline instance lists the parameters its first build ran with as `NAME=value`;
+  sensitive values are masked as `********` in the page and in `api/json`.
+- **A manual step asks for parameters** (JENKINS-32336). A manual step on a parameterized job opens a form
+  prefilled from the upstream build and the job's defaults, and starts the build with what was typed, still part of
+  the same pipeline instance.
+- **`task` takes a description** (JENKINS-61682). `task(name: 'Deploy', description: '...') { ... }` shows the
+  description under the task when *Show task descriptions* is on; `task('Deploy')` works as before.
+- **Sorting by title descending** (JENKINS-39021), Z to A, so `V_2` comes before `V_1`.
+- The Docker suite's controller starts again: `docker/casc.yaml` used dark-theme's removed `darkSystem` theme, and
+  the Maven container gets a writable `/var/maven` for the hpi plugin's `~/.jenkins-hpl-map`.
+
 ### Version 1117+
 
 1117 is a rewrite of the plugin on the Jenkins 2.555 LTS baseline and Java 21. Existing views, jobs and Job DSL
@@ -120,6 +149,9 @@ Old views keep loading; these settings are read and ignored, without old-data en
   without any stage, as a scripted Pipeline of plain steps is, is shown as its parallel branches, or else as one
   task named after its job, with the run's status and test results. The Docker suite carries a corpus of
   Jenkinsfile shapes (`docker/jenkinsfiles/`) with the stages, tasks and statuses the view must show for each.
+- A queued build says why it waits, as the queue puts it ("'agent' is offline", "Waiting for next available
+  executor"), in amber in its task, and its duration is how long it has waited (`why` in `status`). A stage or a
+  starting run whose `node` step waits for an executor is queued, with the same reason, instead of running.
 
 #### Upgrading
 

@@ -82,6 +82,26 @@ h3.total-build-time {
     margin: 0 0 0.4em;
 }
 
+/* The parameters a pipeline ran with, under its heading */
+ul.pipeline-parameters {
+    list-style: none;
+    margin: 0 0 0.4em;
+    padding: 0;
+    font-size: 13px;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.25em 1em;
+}
+
+.parameter-name {
+    font-weight: bold;
+}
+
+.parameter-value {
+    font-family: monospace;
+    overflow-wrap: anywhere;
+}
+
 /* Test and warning counts that belong to a Pipeline run as a whole */
 div.pipeline-tests div.infoPanelOuter,
 div.pipeline-analysis div.infoPanelOuter {
@@ -274,6 +294,16 @@ div.task-details {
     gap: 20px;
     font-size: 9px;
     padding-top: 2px;
+}
+
+/* What a queued build waits for, as the queue says it: amber, as Jenkins colours a warning */
+div.task-why {
+    color: var(--warning-color, #b26a00);
+    font-size: 9px;
+    padding-top: 2px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
 /* Statuses */
@@ -625,4 +655,116 @@ body.dpp-fullscreen {
 
 .dpp-fullscreen nav.pagination {
     display: none;
+}
+
+/* A stage that opens into its sub-pipeline: one dot per lane of it, and the open one outlined */
+div.stage.stage-has-sub {
+    cursor: pointer;
+}
+
+div.stage.stage-has-sub:focus-visible,
+div.stage.stage-open {
+    outline: 2px solid #0092ef;
+    outline-offset: 1px;
+}
+
+div.stage-lanes {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    padding: 6px 8px;
+}
+
+span.lane-dot {
+    display: inline-block;
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    background-color: #d3d3d3;
+}
+
+span.lane-dot[data-status="QUEUED"] {
+    background-color: #2e6e9e;
+}
+
+span.lane-dot[data-status="RUNNING"],
+span.lane-dot[data-status="PAUSED_PENDING_INPUT"] {
+    background-color: #0092ef;
+}
+
+span.lane-dot[data-status="SUCCESS"] {
+    background-color: #228b22;
+}
+
+span.lane-dot[data-status="UNSTABLE"] {
+    background-color: #fcae3f;
+}
+
+span.lane-dot[data-status="FAILED"] {
+    background-color: #8b0000;
+}
+
+span.lane-dot[data-status="CANCELLED"],
+span.lane-dot[data-status="NOT_BUILT"] {
+    background-color: #8b8989;
+}
+
+/* The open sub-pipeline spans the run's grid, under its stages */
+section.sub-pipeline {
+    margin: 8px 0 16px;
+    padding: 8px;
+    border: 1px solid color-mix(in srgb, var(--text-color, #333333) 25%, transparent);
+    border-radius: 4px;
+}
+
+h3.sub-pipeline-title {
+    margin: 0 0 8px;
+    font-size: 14px;
+}
+
+div.sub-pipeline-row {
+    max-width: 480px;
+    margin-bottom: 4px;
+}
+
+/* The form a manual step on a parameterized job opens before it starts the build */
+form.dpp-parameters-form {
+    margin: 0 0 1em;
+    padding: 0.75em 1em;
+    border: 1px solid var(--dpp-line);
+    border-radius: 6px;
+    background: var(--dpp-fill);
+    max-width: 40em;
+}
+
+form.dpp-parameters-form h2 {
+    font-size: 15px;
+    margin: 0 0 0.5em;
+}
+
+.dpp-parameter-field {
+    margin: 0 0 0.6em;
+}
+
+.dpp-parameter-field label {
+    display: block;
+    font-weight: bold;
+}
+
+.dpp-parameter-field input[type="text"],
+.dpp-parameter-field input[type="password"],
+.dpp-parameter-field textarea,
+.dpp-parameter-field select {
+    width: 100%;
+    box-sizing: border-box;
+}
+
+.dpp-parameter-description {
+    font-size: 12px;
+    opacity: 0.8;
+}
+
+/* The link icon on a run's heading copies the address of the view opened on that run */
+a.pipeline-link.copied {
+    color: var(--success-color, #138347);
 }

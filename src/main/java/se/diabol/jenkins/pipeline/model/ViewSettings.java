@@ -29,5 +29,26 @@ public record ViewSettings(@Exported int noOfPipelines, @Exported int noOfColumn
                            @Exported boolean showStaticAnalysisResults, @Exported boolean showPromotions,
                            @Exported boolean showAbsoluteDateTime, @Exported boolean allowPipelineStart,
                            @Exported boolean allowManualTriggers, @Exported boolean allowRebuild,
-                           @Exported boolean allowAbort) {
+                           @Exported boolean allowAbort,
+                           @Exported boolean showSubPipelines, @Exported boolean showParameters) {
+
+    /** Settings that do not show the parameters a pipeline ran with. */
+    public ViewSettings(int noOfPipelines, int noOfColumns, int updateInterval, boolean pagingEnabled,
+                        boolean showAggregatedPipeline, boolean showChanges, boolean showDescription,
+                        boolean showTotalBuildTime, boolean showTestResults, boolean showStaticAnalysisResults,
+                        boolean showPromotions, boolean showAbsoluteDateTime, boolean allowPipelineStart,
+                        boolean allowManualTriggers, boolean allowRebuild, boolean allowAbort, boolean showSubPipelines) {
+        this(noOfPipelines, noOfColumns, updateInterval, pagingEnabled, showAggregatedPipeline, showChanges,
+                showDescription, showTotalBuildTime, showTestResults, showStaticAnalysisResults, showPromotions,
+                showAbsoluteDateTime, allowPipelineStart, allowManualTriggers, allowRebuild, allowAbort,
+                showSubPipelines, false);
+    }
+
+    /** The same settings with stages opened into sub-pipelines or not. */
+    public ViewSettings withSubPipelines(boolean show) {
+        return new ViewSettings(noOfPipelines, noOfColumns, updateInterval, pagingEnabled, showAggregatedPipeline,
+                showChanges, showDescription, showTotalBuildTime, showTestResults, showStaticAnalysisResults,
+                showPromotions, showAbsoluteDateTime, allowPipelineStart, allowManualTriggers, allowRebuild, allowAbort,
+                show, showParameters);
+    }
 }

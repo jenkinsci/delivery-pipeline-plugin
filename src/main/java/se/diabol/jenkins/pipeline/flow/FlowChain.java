@@ -101,6 +101,9 @@ public final class FlowChain {
         if (own.stages().isEmpty()) {
             return own;
         }
+        if (settings.showSubPipelines()) {
+            return SubPipelines.of(run, own, settings);
+        }
         FlowChain chain = new FlowChain(settings);
         chain.visited.add(run.getExternalizableId());
         chain.latestEnd = endOf(run);
@@ -178,7 +181,7 @@ public final class FlowChain {
                 tasks.add(withIds(task, from.id() + "/"));
             }
             stages.add(new Stage(stage.id(), stage.name(), stage.row(), stage.column(), version, tasks,
-                    stage.downstream(), source.status()));
+                    stage.downstream(), source.status(), source.subPipeline()));
         }
         return new Pipeline("aggregated", null, 0, true, null, null, false, List.of(), List.of(), List.of(), 0, 0,
                 List.of(), List.of(), stages, null);
@@ -429,6 +432,11 @@ public final class FlowChain {
         return best != null ? best : last;
     }
 
+    /** The id of the run's own stage that holds the flow node, as {@link #stageOf} finds it. */
+    static String stageIdOf(WorkflowRun run, List<Stage> stages, String nodeId) {
+        return stageOf(new Placed(run, stages, ""), nodeId).id();
+    }
+
     private static FlowNode nodeOf(Run<?, ?> run, String nodeId) {
         if (nodeId == null || !(run instanceof WorkflowRun flow)) {
             return null;
@@ -446,6 +454,16 @@ public final class FlowChain {
 
     /** A run of a job that is not a Pipeline, as one task named as a chained job would be, with the run's details. */
     private static Stage buildStage(Run<?, ?> run) {
+        Task task = buildTask(run);
+        Job<?, ?> job = run.getParent();
+        PipelineProperty property = job.getProperty(PipelineProperty.class);
+        String stageName = property == null || isBlank(property.getStageName())
+                ? job.getDisplayName() : property.getStageName();
+        return new Stage("build", stageName, 0, 0, null, List.of(task), List.of(), task.status());
+    }
+
+    /** A run as one task, named as a chained job would be, with the run's details. */
+    static Task buildTask(Run<?, ?> run) {
         Job<?, ?> job = run.getParent();
         PipelineProperty property = job.getProperty(PipelineProperty.class);
         String taskName = property == null || isBlank(property.getTaskName())
@@ -453,24 +471,33 @@ public final class FlowChain {
         if (taskName.isBlank()) {
             taskName = job.getDisplayName();
         }
-        String stageName = property == null || isBlank(property.getStageName())
-                ? job.getDisplayName() : property.getStageName();
         Status status = Statuses.of(run);
-        String url = status.type() == StatusType.RUNNING ? run.getUrl() + "console" : run.getUrl();
-        Task task = new Task("build", taskName, url, job.getFullName(), run.getNumber(), status, null,
+        String url = status.type() == StatusType.RUNNING ? run.getUrl() + "consoleFull" : run.getUrl();
+        return new Task("build", taskName, url, job.getFullName(), run.getNumber(), status, null,
                 !run.isBuilding(), null, false, null, null, TaskDetailsContributor.testsOf(run),
                 TaskDetailsContributor.analysisOf(run), TaskDetailsContributor.promotionsOf(run), List.of());
-        return new Stage("build", stageName, 0, 0, null, List.of(task), List.of(), status);
     }
 
     private static Stage queuedStage(Job<?, ?> job, Queue.Item item) {
-        Task task = new Task("queued", job.getDisplayName(), job.getUrl(), job.getFullName(), null,
-                Status.queued(item.getInQueueSince()), null, false, null, false, null, null, List.of(), List.of(),
-                List.of(), List.of());
+        Task task = queuedTask(job, item);
         return new Stage("queued", job.getDisplayName(), 0, 0, null, List.of(task), List.of(), task.status());
     }
 
-    private static Job<?, ?> jobNamed(String fullName) {
+    /** The job as one task waiting in the queue, or as one not built when it is no longer there. */
+    static Task queuedTask(Job<?, ?> job) {
+        Queue.Item item = job instanceof Queue.Task task ? Jenkins.get().getQueue().getItem(task) : null;
+        return item != null ? queuedTask(job, item) : new Task("queued", job.getDisplayName(), job.getUrl(),
+                job.getFullName(), null, Status.finished(StatusType.NOT_BUILT, 0, 0), null, false, null, false, null,
+                null, List.of(), List.of(), List.of(), List.of());
+    }
+
+    private static Task queuedTask(Job<?, ?> job, Queue.Item item) {
+        return new Task("queued", job.getDisplayName(), job.getUrl(), job.getFullName(), null,
+                Status.queued(item), null, false, null, false, null, null, List.of(), List.of(),
+                List.of(), List.of());
+    }
+
+    static Job<?, ?> jobNamed(String fullName) {
         try (ACLContext ignored = ACL.as2(ACL.SYSTEM2)) {
             return Jenkins.get().getItemByFullName(fullName, Job.class);
         }
