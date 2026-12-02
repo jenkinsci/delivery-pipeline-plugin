@@ -24,6 +24,7 @@ import se.diabol.jenkins.pipeline.model.Component;
 public enum Sorting {
     NONE("none", "None"),
     NAME("se.diabol.jenkins.pipeline.sort.NameComparator", "By title"),
+    NAME_DESCENDING("se.diabol.jenkins.pipeline.sort.NameDescendingComparator", "By title, descending"),
     LATEST_ACTIVITY("se.diabol.jenkins.pipeline.sort.LatestActivityComparator", "By last activity"),
     FAILED_FIRST("se.diabol.jenkins.pipeline.sort.FailedJobComparator", "Failed pipelines first, then by last activity");
 
@@ -58,8 +59,10 @@ public enum Sorting {
 
     public Comparator<Component> comparator() {
         Comparator<Component> byActivity = Comparator.comparingLong(Component::lastActivity).reversed();
+        Comparator<Component> byName = Comparator.comparing(Component::name, String.CASE_INSENSITIVE_ORDER);
         return switch (this) {
-            case NAME -> Comparator.comparing(Component::name, String.CASE_INSENSITIVE_ORDER);
+            case NAME -> byName;
+            case NAME_DESCENDING -> byName.reversed();
             case LATEST_ACTIVITY -> byActivity;
             case FAILED_FIRST -> Comparator.comparing((Component component) -> !component.hasFailure()).thenComparing(byActivity);
             case NONE -> (a, b) -> 0;

@@ -35,7 +35,7 @@ public final class Statuses {
         if (build == null) {
             if (queued) {
                 Queue.Item item = project.getQueueItem();
-                return Status.queued(item == null ? 0 : item.getInQueueSince());
+                return item == null ? Status.queued(0) : Status.queued(item);
             }
             return project.isDisabled() ? Status.disabled() : Status.idle();
         }

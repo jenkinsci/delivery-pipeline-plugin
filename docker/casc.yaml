@@ -29,9 +29,13 @@ jenkins:
     rawHtml:
       disableSyntaxHighlighting: true
 appearance:
+  # Light or dark as the browser asks, so the screenshots capture both. Theme Manager selects one theme for each
+  # appearance; dark-theme 716 removed its "darkSystem" theme for this, and the old key now stops the controller.
   themeManager:
     disableUserThemes: false
-    theme: darkSystem
+    theme:
+      light: noOp
+      dark: dark
 unclassified:
   location:
     url: http://localhost:8080/

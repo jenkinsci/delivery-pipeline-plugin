@@ -44,6 +44,8 @@ import org.kohsuke.stapler.export.ExportedBean;
  * @param stages the stages in grid order
  * @param status the status of the pipeline's own run: for a Pipeline job the run's result, for a chain of jobs the
  *               first job's build; null for the aggregated row
+ * @param parameters the parameters the pipeline's first build ran with, sensitive values masked, when the view shows
+ *                   them; empty otherwise
  */
 @ExportedBean(defaultVisibility = 100)
 public record Pipeline(@Exported String id, @Exported String version, @Exported long timestamp,
@@ -52,9 +54,19 @@ public record Pipeline(@Exported String id, @Exported String version, @Exported 
                        @Exported List<Contributor> contributors, @Exported List<Change> changes,
                        @Exported int commits, @Exported long totalBuildTime, @Exported List<TestSummary> tests,
                        @Exported List<AnalysisSummary> analysis, @Exported List<Stage> stages,
-                       @Exported Status status) {
+                       @Exported Status status, @Exported List<Parameter> parameters) {
+
+    /** A pipeline without its parameters, as the sources build it; the view adds them when it shows them. */
+    public Pipeline(String id, String version, long timestamp, boolean aggregated, String jobFullName,
+                    Integer buildNumber, boolean rebuildable, List<Trigger> triggers, List<Contributor> contributors,
+                    List<Change> changes, int commits, long totalBuildTime, List<TestSummary> tests,
+                    List<AnalysisSummary> analysis, List<Stage> stages, Status status) {
+        this(id, version, timestamp, aggregated, jobFullName, buildNumber, rebuildable, triggers, contributors, changes,
+                commits, totalBuildTime, tests, analysis, stages, status, List.of());
+    }
 
     public Pipeline {
+        parameters = parameters == null ? List.of() : List.copyOf(parameters);
         triggers = List.copyOf(triggers);
         contributors = List.copyOf(contributors);
         changes = List.copyOf(changes);
@@ -72,7 +84,13 @@ public record Pipeline(@Exported String id, @Exported String version, @Exported 
     /** The same pipeline with other stages and total build time, for a source that adds the runs this one started. */
     public Pipeline withStages(List<Stage> stages, long totalBuildTime) {
         return new Pipeline(id, version, timestamp, aggregated, jobFullName, buildNumber, rebuildable, triggers,
-                contributors, changes, commits, totalBuildTime, tests, analysis, stages, status);
+                contributors, changes, commits, totalBuildTime, tests, analysis, stages, status, parameters);
+    }
+
+    /** The same pipeline with the parameters its first build ran with. */
+    public Pipeline withParameters(List<Parameter> parameters) {
+        return new Pipeline(id, version, timestamp, aggregated, jobFullName, buildNumber, rebuildable, triggers,
+                contributors, changes, commits, totalBuildTime, tests, analysis, stages, status, parameters);
     }
 
     /**
@@ -94,7 +112,7 @@ public record Pipeline(@Exported String id, @Exported String version, @Exported 
         return changed
                 ? new Pipeline(id, version, timestamp, aggregated, jobFullName, buildNumber, rebuildable, triggers,
                         contributors, keepChanges ? changes : List.of(), commits, totalBuildTime,
-                        keepTests ? tests : List.of(), keepAnalysis ? analysis : List.of(), filtered, status)
+                        keepTests ? tests : List.of(), keepAnalysis ? analysis : List.of(), filtered, status, parameters)
                 : this;
     }
 

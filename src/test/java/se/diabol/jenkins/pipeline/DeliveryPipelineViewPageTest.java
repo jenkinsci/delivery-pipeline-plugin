@@ -38,6 +38,7 @@ import static se.diabol.jenkins.pipeline.PageTestSupport.waitFor;
 
 import au.com.centrumsystems.hudson.plugin.buildpipeline.trigger.BuildPipelineTrigger;
 import com.cloudbees.hudson.plugins.folder.Folder;
+import hudson.model.FreeStyleBuild;
 import hudson.model.FreeStyleProject;
 import hudson.model.Result;
 import hudson.tasks.BuildTrigger;
@@ -56,6 +57,7 @@ import org.jenkinsci.plugins.workflow.job.WorkflowJob;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.jvnet.hudson.test.JenkinsRule;
+import org.jvnet.hudson.test.SleepBuilder;
 import org.jvnet.hudson.test.junit.jupiter.WithJenkins;
 
 /** The view as a browser sees it: the page, the JSON it polls, and freestyle chains rendered and acted on by the script. */
@@ -160,6 +162,12 @@ class DeliveryPipelineViewPageTest {
         }
     }
 
+    /** The first pipeline heading's text, or "" while the view re-renders and has none. */
+    private static String headingText(HtmlPage page) {
+        DomNode heading = page.querySelector(".pipeline-heading");
+        return heading == null ? "" : heading.asNormalizedText();
+    }
+
     @Test
     void paginationLinksBrowseOlderPipelines() throws Exception {
         try (JenkinsRule.WebClient client = jsClient(jenkins)) {
@@ -168,9 +176,8 @@ class DeliveryPipelineViewPageTest {
             assertThat("two builds, one pipeline per page: a link to page 2", link, notNullValue());
             assertThat(page.querySelector(".pagination-total").asNormalizedText(), is("2 pipelines"));
             link.click();
-            waitFor(() -> page.querySelector(".pipeline-heading").asNormalizedText().contains("#1"));
-            assertThat("the second page shows the older build", page.querySelector(".pipeline-heading").asNormalizedText(),
-                    containsString("#1"));
+            waitFor(() -> headingText(page).contains("#1"));
+            assertThat("the second page shows the older build", headingText(page), containsString("#1"));
             assertThat(page.querySelectorAll(".pagination .active_link a").get(0).asNormalizedText(), is("2"));
         }
     }
@@ -190,6 +197,25 @@ class DeliveryPipelineViewPageTest {
             assertThat("the description goes through the markup formatter, which escapes markup by default",
                     description.asNormalizedText(), is("Deploys <b>everything</b> & more"));
             assertThat(description.querySelectorAll("b").size(), is(0));
+        }
+    }
+
+    @Test
+    void aRunningChainedJobLinksToItsFullConsoleLog() throws Exception {
+        FreeStyleProject slow = jenkins.createFreeStyleProject("slowchain");
+        slow.getBuildersList().add(new SleepBuilder(120_000));
+        FreeStyleBuild run = slow.scheduleBuild2(0).waitForStart();
+        DeliveryPipelineView view = view(jenkins, "Slow", "slowchain");
+        try (JenkinsRule.WebClient client = jsClient(jenkins)) {
+            HtmlPage page = render(jenkins, client, view.getViewUrl());
+            assertThat("the full log, not the truncated console page",
+                    page.<DomElement>querySelector(".stage-task .taskname a").getAttribute("href"),
+                    endsWith("/job/slowchain/1/consoleFull"));
+            assertThat(body(jenkins, client, view.getViewUrl() + "api/json"),
+                    containsString("\"url\":\"job/slowchain/1/consoleFull\""));
+        } finally {
+            run.getExecutor().interrupt();
+            jenkins.waitUntilNoActivity();
         }
     }
 

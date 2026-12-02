@@ -19,6 +19,7 @@ package se.diabol.jenkins.pipeline;
 
 import edu.umd.cs.findbugs.annotations.NonNull;
 import hudson.Extension;
+import hudson.model.AbstractBuild;
 import hudson.model.AbstractProject;
 import hudson.model.Api;
 import hudson.model.AutoCompletionCandidates;
@@ -29,6 +30,7 @@ import hudson.Functions;
 import hudson.model.ItemGroup;
 import hudson.model.Items;
 import hudson.model.Job;
+import hudson.model.Run;
 import hudson.model.TopLevelItem;
 import hudson.model.User;
 import hudson.model.View;
@@ -54,6 +56,8 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.regex.PatternSyntaxException;
 import jenkins.model.Jenkins;
+import net.sf.json.JSONArray;
+import net.sf.json.JSONObject;
 import org.jenkinsci.Symbol;
 import org.kohsuke.stapler.AncestorInPath;
 import org.kohsuke.stapler.DataBoundConstructor;
@@ -72,6 +76,9 @@ import se.diabol.jenkins.pipeline.consolidated.ConsolidatedRun;
 import se.diabol.jenkins.pipeline.consolidated.ConsolidatedRuns;
 import se.diabol.jenkins.pipeline.model.Component;
 import se.diabol.jenkins.pipeline.model.Consolidated;
+import se.diabol.jenkins.pipeline.model.JobRef;
+import se.diabol.jenkins.pipeline.model.Parameter;
+import se.diabol.jenkins.pipeline.model.ParameterField;
 import se.diabol.jenkins.pipeline.model.Pipeline;
 import se.diabol.jenkins.pipeline.model.Stage;
 import se.diabol.jenkins.pipeline.model.ViewSettings;
@@ -108,9 +115,11 @@ public class DeliveryPipelineView extends View {
     private int maxNumberOfVisiblePipelines = -1;
     private boolean pagingEnabled;
     private boolean showAggregatedPipeline;
+    private boolean showSubPipelines;
     private boolean showChanges;
     private boolean showDescription;
     private boolean showTotalBuildTime;
+    private boolean showParameters;
     private boolean showTestResults;
     private boolean showStaticAnalysisResults;
     private boolean showPromotions;
@@ -238,6 +247,14 @@ public class DeliveryPipelineView extends View {
         this.pagingEnabled = pagingEnabled;
     }
 
+    public boolean isShowSubPipelines() {
+        return showSubPipelines;
+    }
+
+    public void setShowSubPipelines(boolean showSubPipelines) {
+        this.showSubPipelines = showSubPipelines;
+    }
+
     public boolean isShowAggregatedPipeline() {
         return showAggregatedPipeline;
     }
@@ -268,6 +285,14 @@ public class DeliveryPipelineView extends View {
 
     public void setShowTotalBuildTime(boolean showTotalBuildTime) {
         this.showTotalBuildTime = showTotalBuildTime;
+    }
+
+    public boolean isShowParameters() {
+        return showParameters;
+    }
+
+    public void setShowParameters(boolean showParameters) {
+        this.showParameters = showParameters;
     }
 
     public boolean isShowTestResults() {
@@ -371,7 +396,7 @@ public class DeliveryPipelineView extends View {
         return new ViewSettings(noOfPipelines, noOfColumns, getUpdateInterval(), pagingEnabled,
                 showAggregatedPipeline, showChanges, showDescription, showTotalBuildTime, showTestResults,
                 showStaticAnalysisResults, showPromotions, showAbsoluteDateTime, allowPipelineStart,
-                allowManualTriggers, allowRebuild, allowAbort);
+                allowManualTriggers, allowRebuild, allowAbort, showSubPipelines, showParameters);
     }
 
     @Exported
@@ -396,10 +421,50 @@ public class DeliveryPipelineView extends View {
     ModelCache.Cached cached(StaplerRequest2 request) {
         int page = Math.max(1, intParameter(request, "page", 1));
         int pagedComponent = intParameter(request, "component", 1);
+        int run = intParameter(request, "run", 0);
+        if (run > 0) {
+            return ModelCache.get().cached(cacheKey(0, pagedComponent, false) + "|run " + run,
+                    () -> resolveRun(pagedComponent, run));
+        }
         boolean fullscreen = request != null && Boolean.parseBoolean(request.getParameter("fullscreen"));
         boolean paging = pagingEnabled && !fullscreen;
         return ModelCache.get().cached(cacheKey(page, pagedComponent, paging),
                 () -> resolveComponents(page, pagedComponent, paging));
+    }
+
+    /**
+     * The view opened on one pipeline run, {@code ?component=N&run=B}: only component N, and of it only the pipeline
+     * its first job's build B started (for a Pipeline job, run B), however far newer runs have pushed it down. A
+     * component or run that does not exist is a component with an error, so the page says so.
+     */
+    List<Component> resolveRun(int componentIndex, int run) {
+        ViewSettings settings = getSettings();
+        List<Slot> slots = slots();
+        if (componentIndex < 1 || componentIndex > slots.size()) {
+            return List.of(Component.failed("Pipeline " + componentIndex, componentIndex,
+                    "This view has no pipeline " + componentIndex));
+        }
+        Slot slot = slots.get(componentIndex - 1);
+        if (slot.error() != null) {
+            return List.of(Component.failed(slot.name(), componentIndex, slot.error()));
+        }
+        Job<?, ?> last = slot.lastJobName() == null || slot.lastJobName().isBlank() ? null : findJob(slot.lastJobName());
+        try {
+            Pipeline pipeline = ComponentSource.forJob(slot.first()).instance(slot.first(), last, run, settings);
+            if (pipeline == null) {
+                return List.of(Component.failed(slot.name(), componentIndex,
+                        "No run #" + run + " of " + slot.first().getFullName()));
+            }
+            Component component = new Component(slot.name(), componentIndex, JobRef.of(slot.first()), null,
+                    List.of(pipeline), null);
+            return List.of(settings.showParameters() ? withParameters(component) : component);
+        } catch (PipelineException e) {
+            return List.of(Component.failed(slot.name(), componentIndex, e.getMessage()));
+        } catch (RuntimeException e) {
+            LOG.log(Level.WARNING, "Could not resolve run " + run + " of pipeline " + slot.name() + " of view "
+                    + getViewName(), e);
+            return List.of(Component.failed(slot.name(), componentIndex, "Could not resolve the run: " + e));
+        }
     }
 
     static int intParameter(StaplerRequest2 request, String name, int defaultValue) {
@@ -612,14 +677,34 @@ public class DeliveryPipelineView extends View {
         }
         try {
             ComponentSource source = ComponentSource.forJob(first);
-            return source.resolve(new ComponentRequest(name, index, first, last, showUpstream, getOwnerItemGroup(),
-                    settings, page, paging));
+            Component component = source.resolve(new ComponentRequest(name, index, first, last, showUpstream,
+                    getOwnerItemGroup(), settings, page, paging));
+            return settings.showParameters() ? withParameters(component) : component;
         } catch (PipelineException e) {
             return Component.failed(name, index, e.getMessage());
         } catch (RuntimeException e) {
             LOG.log(Level.WARNING, "Could not resolve pipeline " + name + " of view " + getViewName(), e);
             return Component.failed(name, index, "Could not resolve the pipeline: " + e);
         }
+    }
+
+    /** The component with the parameters each of its pipelines' first build ran with, sensitive values masked. */
+    static Component withParameters(Component component) {
+        if (component.pipelines().isEmpty()) {
+            return component;
+        }
+        List<Pipeline> pipelines = new ArrayList<>(component.pipelines().size());
+        for (Pipeline pipeline : component.pipelines()) {
+            Run<?, ?> run = pipeline.aggregated() || pipeline.buildNumber() == null || pipeline.jobFullName() == null
+                    ? null : runOf(pipeline.jobFullName(), pipeline.buildNumber());
+            pipelines.add(run == null ? pipeline : pipeline.withParameters(Parameter.of(run)));
+        }
+        return component.withPipelines(pipelines);
+    }
+
+    private static Run<?, ?> runOf(String jobFullName, int number) {
+        Job<?, ?> job = Jenkins.get().getItemByFullName(jobFullName, Job.class);
+        return job == null ? null : job.getBuildByNumber(number);
     }
 
     /** The job with the given name relative to the view's item group, or null. */
@@ -700,15 +785,92 @@ public class DeliveryPipelineView extends View {
 
     /* ------------------------------------------------------------------ actions the page posts */
 
-    /** Triggers a manually triggered task, continuing from a build of its upstream job. */
+    /** The prefix of the request parameters that carry the values typed into a manual step's form. */
+    static final String VALUE_PREFIX = "value.";
+
+    /**
+     * Triggers a manually triggered task, continuing from a build of its upstream job. Parameters named
+     * {@code value.<name>}, from the form {@link #doManualStepParameters} describes, take the place of the upstream
+     * build's values and the defaults.
+     */
     @RequirePOST
     public HttpResponse doManualStep(@QueryParameter String project, @QueryParameter String upstream,
                                      @QueryParameter String buildId) {
         if (!allowManualTriggers) {
             return HttpResponses.errorWithoutStack(403, "Manual triggers are not enabled for this view");
         }
+        Map<String, String> typed = typedValues(Stapler.getCurrentRequest2());
+        if (!typed.isEmpty()) {
+            return action(project, buildId, (source, job, number) -> {
+                if (!(job instanceof AbstractProject<?, ?> target)
+                        || !(findJobByFullName(upstream) instanceof AbstractProject<?, ?> from)) {
+                    throw new PipelineException("Only a manual step between chained jobs takes parameters");
+                }
+                ManualStepTrigger.startWithValues(target, from, number, typed);
+            });
+        }
         return action(project, buildId, (source, job, number) ->
                 source.triggerManual(job, findJobByFullName(upstream), number, getOwnerItemGroup()));
+    }
+
+    private static Map<String, String> typedValues(StaplerRequest2 request) {
+        Map<String, String> typed = new LinkedHashMap<>();
+        if (request != null) {
+            for (Map.Entry<String, String[]> entry : request.getParameterMap().entrySet()) {
+                if (entry.getKey().startsWith(VALUE_PREFIX) && entry.getValue().length > 0) {
+                    typed.put(entry.getKey().substring(VALUE_PREFIX.length()), entry.getValue()[0]);
+                }
+            }
+        }
+        return typed;
+    }
+
+    /**
+     * The form a manual step opens before it starts a parameterized job: {@code editable} is true when the step takes
+     * typed values (the plugin's own manual step does; the Build Pipeline plugin's starts with the upstream values),
+     * and {@code parameters} lists the fields, prefilled from the upstream build and the defaults, passwords empty.
+     * Answers to users who may build the job, as the trigger itself does.
+     */
+    @SuppressWarnings("lgtm[jenkins/csrf]")
+    public HttpResponse doManualStepParameters(@QueryParameter String project, @QueryParameter String upstream,
+                                               @QueryParameter String buildId) {
+        if (!allowManualTriggers) {
+            return HttpResponses.errorWithoutStack(403, "Manual triggers are not enabled for this view");
+        }
+        if (!(findJobByFullName(project) instanceof AbstractProject<?, ?> target)
+                || !(findJobByFullName(upstream) instanceof AbstractProject<?, ?> from)) {
+            return HttpResponses.errorWithoutStack(404, "No such chained jobs: " + project + ", " + upstream);
+        }
+        target.checkPermission(Item.BUILD);
+        int number = intParameter(Stapler.getCurrentRequest2(), "buildId", -1);
+        AbstractBuild<?, ?> build = from.getBuildByNumber(number);
+        if (build == null) {
+            return HttpResponses.errorWithoutStack(404, "Build " + buildId + " of " + from.getFullName() + " does not exist");
+        }
+        JSONArray fields = new JSONArray();
+        boolean editable = ManualStepTrigger.ownStep(target, from);
+        if (editable) {
+            for (ParameterField field : ManualStepTrigger.formOf(target, build)) {
+                JSONObject json = new JSONObject();
+                json.put("name", field.name());
+                json.put("type", field.type());
+                json.put("value", field.value());
+                json.put("choices", JSONArray.fromObject(field.choices()));
+                json.put("description", field.description());
+                fields.add(json);
+            }
+        }
+        JSONObject result = new JSONObject();
+        result.put("editable", editable);
+        result.put("parameters", fields);
+        return new HttpResponse() {
+            @Override
+            public void generateResponse(StaplerRequest2 req, StaplerResponse2 rsp, Object node) throws IOException {
+                rsp.setContentType("application/json;charset=UTF-8");
+                rsp.setHeader("Cache-Control", "no-store");
+                rsp.getWriter().write(result.toString());
+            }
+        };
     }
 
     /**

@@ -80,9 +80,7 @@
     }
 
     function clear(node) {
-        while (node.firstChild) {
-            node.removeChild(node.firstChild);
-        }
+        node.replaceChildren();
     }
 
     function multiline(value) {
@@ -121,6 +119,9 @@
             svg.appendChild(svgEl('path', {d: 'M20 3v5h-5z', fill: 'currentColor'}));
         } else if (name === 'stop') {
             svg.appendChild(svgEl('rect', {x: '5', y: '5', width: '14', height: '14', rx: '2', fill: 'currentColor'}));
+        } else if (name === 'link') {
+            svg.appendChild(svgEl('path', Object.assign({d: 'M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1'}, stroke)));
+            svg.appendChild(svgEl('path', Object.assign({d: 'M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1'}, stroke)));
         } else if (name === 'input') {
             svg.appendChild(svgEl('path', Object.assign({d: 'M4 12h12M11 6l6 6-6 6'}, stroke)));
             svg.appendChild(svgEl('path', Object.assign({d: 'M20 4v16'}, stroke)));
@@ -197,13 +198,12 @@
     }
 
     function currentQuery() {
-        var result = {page: 1, component: 1};
-        var search = window.location.search.replace(/^\?/, '');
-        search.split('&').forEach(function (pair) {
-            var parts = pair.split('=');
-            var value = parseInt(decodeURIComponent(parts[1] || ''), 10);
-            if ((parts[0] === 'page' || parts[0] === 'component') && !isNaN(value) && value > 0) {
-                result[parts[0]] = value;
+        var result = {page: 1, component: 1, run: 0};
+        var params = new URLSearchParams(window.location.search);
+        ['page', 'component', 'run'].forEach(function (name) {
+            var value = parseInt(params.get(name) || '', 10);
+            if (!isNaN(value) && value > 0) {
+                result[name] = value;
             }
         });
         return result;
@@ -228,10 +228,12 @@
         var query = currentQuery();
         this.page = query.page;
         this.component = query.component;
+        this.run = query.run;  // when set, the view shows only this run of the component: ?component=N&run=B
         this.settings = {noOfColumns: 1, updateInterval: 5};
         this.lastRendered = null;
         this.relations = [];
         this.liveTasks = [];
+        this.openSubPipeline = null;  // the key of the stage whose sub-pipeline is open; one at a time
         this.timer = null;
     }
 
@@ -239,6 +241,13 @@
         var self = this;
         this.root.addEventListener('click', function (event) {
             self.onClick(event);
+        });
+        this.root.addEventListener('keydown', function (event) {
+            if ((event.key === 'Enter' || event.key === ' ') && event.target.dataset
+                && event.target.dataset.action === 'sub-pipeline') {
+                event.preventDefault();
+                self.toggleSubPipeline(event.target.dataset.key);
+            }
         });
         window.addEventListener('resize', function () {
             self.drawConnectors();
@@ -252,7 +261,7 @@
 
     View.prototype.apiUrl = function () {
         return this.url(this.viewUrl + 'api/json?page=' + this.page + '&component=' + this.component
-            + '&fullscreen=' + this.fullscreen);
+            + (this.run ? '&run=' + this.run : '') + '&fullscreen=' + this.fullscreen);
     };
 
     View.prototype.schedule = function () {
@@ -380,7 +389,10 @@
             }
             return true;
         });
-        if (shown.length === 0) {
+        if (this.run) {
+            append(this.messageDiv, ['Showing one run. ', el('a', {class: 'dpp-all-runs',
+                href: this.url(this.viewUrl) + (this.fullscreen ? '?fullscreen=true' : '')}, 'Show all pipelines')]);
+        } else if (shown.length === 0) {
             append(this.messageDiv, ['No pipelines configured or found. Please review the ',
                 el('a', {href: this.url(this.viewUrl + 'configure')}, 'configuration'), '.']);
         }
@@ -535,7 +547,10 @@
                     section.appendChild(el('h2', {class: 'pipeline-heading'}, 'Aggregated view'));
                 }
             } else {
-                section.appendChild(self.renderPipelineHeading(pipeline));
+                section.appendChild(self.renderPipelineHeading(pipeline, component));
+                if (self.settings.showParameters && pipeline.parameters && pipeline.parameters.length > 0) {
+                    section.appendChild(renderParameters(pipeline.parameters));
+                }
                 if (self.settings.showTotalBuildTime) {
                     var total = el('h3', {class: 'total-build-time'}, 'Total build time: ' + formatDuration(pipeline.totalBuildTime));
                     self.liveTasks.push({element: total, key: component.index + '|' + pipeline.id, kind: 'total'});
@@ -558,6 +573,18 @@
         section.appendChild(this.renderPagination(component));
         return section;
     };
+
+    /** The parameters a pipeline ran with, as name=value; a sensitive value arrives masked from the server. */
+    function renderParameters(parameters) {
+        var list = el('ul', {class: 'pipeline-parameters', 'aria-label': 'Parameters'});
+        parameters.forEach(function (parameter) {
+            list.appendChild(el('li', {class: 'pipeline-parameter'}, [
+                el('span', {class: 'parameter-name'}, parameter.name), '=',
+                el('span', {class: 'parameter-value' + (parameter.sensitive ? ' parameter-sensitive' : ''),
+                    title: parameter.sensitive ? 'A sensitive value, not shown' : null}, parameter.value)]));
+        });
+        return list;
+    }
 
     View.prototype.renderHeading = function (component, index) {
         var heading = el('h1', {class: 'pipeline-title'}, component.name);
@@ -609,8 +636,23 @@
         return div;
     };
 
-    View.prototype.renderPipelineHeading = function (pipeline) {
+    /** The address of the view opened on one run of a component; it keeps working when newer runs push it down. */
+    View.prototype.runLink = function (component, pipeline) {
+        var url = new URL(this.url(this.viewUrl), window.location.href);
+        url.search = 'component=' + component.index + '&run=' + pipeline.buildNumber
+            + (this.fullscreen ? '&fullscreen=true' : '');
+        return url.href;
+    };
+
+    View.prototype.renderPipelineHeading = function (pipeline, component) {
         var heading = el('h2', {class: 'pipeline-heading'}, pipeline.version);
+        if (component && pipeline.buildNumber && !component.consolidated) {
+            heading.appendChild(document.createTextNode(' '));
+            var link = el('a', {class: 'task-icon-link pipeline-link', href: this.runLink(component, pipeline),
+                'data-action': 'copy-link', title: 'Copy a link to this run'});
+            link.appendChild(icon('link', 'Copy a link to this run'));
+            heading.appendChild(link);
+        }
         var triggered = [];
         (pipeline.triggers || []).forEach(function (trigger, index) {
             triggered.push(index === 0 ? ' ' : ', ');
@@ -655,7 +697,11 @@
         var rowIndex = 0;
         var column = 0;
         var elements = {};
+        var open = null;
         (pipeline.stages || []).forEach(function (stage) {
+            if (stage.subPipeline && self.openSubPipeline === subPipelineKey(component, pipeline, stage)) {
+                open = stage;
+            }
             while (stage.row > rowIndex) {
                 row = el('div', {class: 'pipeline-row'});
                 section.appendChild(row);
@@ -678,7 +724,60 @@
                 }
             });
         });
+        if (open) {
+            section.appendChild(this.renderSubPipeline(component, pipeline, open, instanceIndex));
+        }
         return section;
+    };
+
+    function subPipelineKey(component, pipeline, stage) {
+        return component.index + '|' + pipeline.id + '|' + stage.id;
+    }
+
+    /** The rows of a sub-pipeline of started builds, as a pipeline of its own for the keys of its tasks. */
+    function subPipelineRows(pipeline, stage) {
+        return {id: pipeline.id + '/' + stage.id, aggregated: false};
+    }
+
+    /** The lanes of a stage's sub-pipeline, one dot each. */
+    function renderLanes(sub) {
+        var lanes = el('div', {class: 'stage-lanes', 'aria-hidden': 'true'});
+        (sub.lanes || []).forEach(function (lane) {
+            var type = lane && lane.type || 'IDLE';
+            lanes.appendChild(el('span', {class: 'lane-dot', 'data-status': type, title: OUTCOME[type] ? OUTCOME[type][1]
+                : type.charAt(0) + type.slice(1).toLowerCase().replace(/_/g, ' ')}));
+        });
+        return lanes;
+    }
+
+    /**
+     * The open sub-pipeline of a stage, under the run's stages at full width: the pipeline its build names, drawn
+     * as a component draws it, or the builds it started, one row each.
+     */
+    View.prototype.renderSubPipeline = function (component, pipeline, stage, instanceIndex) {
+        var self = this;
+        var sub = stage.subPipeline;
+        var panel = el('section', {class: 'sub-pipeline', 'data-sub-pipeline': stage.id,
+            'aria-label': 'Sub-pipeline of ' + stage.name}, el('h3', {class: 'sub-pipeline-title'}, [
+            el('span', {class: 'sub-pipeline-stage'}, stage.name), ' \u00b7 ',
+            el('a', {href: this.url(sub.url)}, sub.build)]));
+        if (sub.pipeline) {
+            panel.appendChild(this.renderPipeline(component, sub.pipeline, instanceIndex));
+        } else {
+            var rows = subPipelineRows(pipeline, stage);
+            (sub.rows || []).forEach(function (row) {
+                append(panel, el('div', {class: 'sub-pipeline-row'}, self.renderTask(component, rows, row, instanceIndex)));
+            });
+        }
+        return panel;
+    };
+
+    View.prototype.toggleSubPipeline = function (key) {
+        this.openSubPipeline = this.openSubPipeline === key ? null : key;
+        if (this.lastComponents) {
+            this.render(this.lastComponents);
+            this.drawConnectors();
+        }
     };
 
     View.prototype.renderStage = function (component, pipeline, stage, instanceIndex) {
@@ -695,6 +794,21 @@
         (stage.tasks || []).forEach(function (task) {
             append(stageDiv, self.renderTask(component, pipeline, task, instanceIndex));
         });
+        if (stage.subPipeline) {
+            var key = subPipelineKey(component, pipeline, stage);
+            var open = this.openSubPipeline === key;
+            stageDiv.classList.add('stage-has-sub');
+            if (open) {
+                stageDiv.classList.add('stage-open');
+            }
+            stageDiv.setAttribute('data-action', 'sub-pipeline');
+            stageDiv.setAttribute('data-key', key);
+            stageDiv.setAttribute('role', 'button');
+            stageDiv.setAttribute('tabindex', '0');
+            stageDiv.setAttribute('aria-expanded', String(open));
+            stageDiv.title = (open ? 'Close' : 'Open') + ' the sub-pipeline of ' + stage.subPipeline.build;
+            stageDiv.appendChild(renderLanes(stage.subPipeline));
+        }
         return stageDiv;
     };
 
@@ -738,11 +852,12 @@
         }
         var details = el('div', {class: 'task-details'});
         var timestamp = el('div', {class: 'timestamp'}, formatDate(status.timestamp, settings.showAbsoluteDateTime));
-        var duration = el('div', {class: 'duration'}, status.timestamp && (active || status.duration > 0)
-            ? formatDuration(status.duration) : '');
+        var duration = el('div', {class: 'duration'}, shownDuration(status));
         append(details, [timestamp, duration]);
+        // a queued build says what it waits for, as the queue puts it; its duration is how long it has waited
+        var why = status.type === 'QUEUED' && status.why ? el('div', {class: 'task-why', title: status.why}, status.why) : null;
         var progress = el('div', {class: 'task-progress ' + (active ? 'task-progress-running' : 'task-progress-notrunning')},
-            el('div', {class: 'task-content'}, [header, details]));
+            el('div', {class: 'task-content'}, [header, details, why]));
         progress.style.width = (active && status.progress !== null && status.progress !== undefined ? status.progress : 100) + '%';
         var classes = 'stage-task ' + status.type + (task.manual ? ' manual' : '');
         var taskDiv = el('div', {class: classes, 'data-task': task.id}, progress);
@@ -751,6 +866,12 @@
         return [taskDiv, renderDescription(settings, task), renderTests(this, settings, task),
             renderAnalysis(this, settings, task), renderPromotions(this, settings, task)];
     };
+
+    /** How long a build took, has been running, or has waited in the queue; nothing for one that has not happened. */
+    function shownDuration(status) {
+        var going = status.type === 'RUNNING' || status.type === 'PAUSED_PENDING_INPUT' || status.type === 'QUEUED';
+        return status.timestamp && (going || status.duration > 0) ? formatDuration(status.duration) : '';
+    }
 
     function button(className, action, iconName, label, data) {
         var attributes = {type: 'button', class: 'dpp-button ' + className, 'data-action': action, title: label,
@@ -774,6 +895,18 @@
                     (stage.tasks || []).forEach(function (task) {
                         byKey[component.index + '|' + pipeline.id + '|' + task.id] = task;
                     });
+                    var sub = stage.subPipeline;
+                    if (sub) {
+                        var rows = subPipelineRows(pipeline, stage);
+                        (sub.rows || []).forEach(function (task) {
+                            byKey[component.index + '|' + rows.id + '|' + task.id] = task;
+                        });
+                        ((sub.pipeline && sub.pipeline.stages) || []).forEach(function (inner) {
+                            (inner.tasks || []).forEach(function (task) {
+                                byKey[component.index + '|' + sub.pipeline.id + '|' + task.id] = task;
+                            });
+                        });
+                    }
                 });
             });
         });
@@ -811,7 +944,7 @@
             var status = task.status;
             var active = status.type === 'RUNNING' || status.type === 'PAUSED_PENDING_INPUT';
             live.timestamp.textContent = formatDate(status.timestamp, settings.showAbsoluteDateTime);
-            live.duration.textContent = status.timestamp && (active || status.duration > 0) ? formatDuration(status.duration) : '';
+            live.duration.textContent = shownDuration(status);
             if (active && status.progress !== null && status.progress !== undefined) {
                 live.progress.style.width = status.progress + '%';
             }
@@ -1005,6 +1138,110 @@
         });
     };
 
+    /* ------------------------------------------------------------------ the manual step's parameter form */
+
+    /**
+     * Starts a manual step. When its job has parameters the step can take, a form opens first, prefilled from the
+     * upstream build and the job's defaults; otherwise the step starts at once with those values.
+     */
+    View.prototype.manualStep = function (button, step) {
+        var self = this;
+        var description = 'trigger ' + step.project;
+        fetch(this.url(this.viewUrl + 'manualStepParameters?' + encodeForm(step)),
+            {credentials: 'same-origin', cache: 'no-store', headers: {Accept: 'application/json'}}).then(function (response) {
+            if (!response.ok) {
+                throw new Error(response.status + ' ' + response.statusText);
+            }
+            return response.json();
+        }).then(function (answer) {
+            var form = answer || {};
+            if (form.editable && form.parameters && form.parameters.length > 0) {
+                self.showParameterForm(button, step, form.parameters);
+            } else {
+                self.post(self.viewUrl + 'manualStep', step, description);
+            }
+        }).catch(function (error) {
+            button.disabled = false;
+            self.showError('Could not ' + description + ': ' + (error && error.message ? error.message : error));
+        });
+    };
+
+    function parameterInput(parameter, id) {
+        var name = 'value.' + parameter.name;
+        var input;
+        switch (parameter.type) {
+            case 'boolean':
+                input = el('input', {type: 'checkbox', id: id, name: name, checked: parameter.value === 'true'});
+                break;
+            case 'choice':
+                input = el('select', {id: id, name: name});
+                (parameter.choices || []).forEach(function (choice) {
+                    input.appendChild(el('option', {value: choice, selected: choice === parameter.value}, choice));
+                });
+                break;
+            case 'text':
+                input = el('textarea', {id: id, name: name, rows: 3});
+                input.value = parameter.value;
+                break;
+            case 'password':
+                input = el('input', {type: 'password', id: id, name: name, autocomplete: 'off',
+                    placeholder: 'Leave empty to keep the current value'});
+                break;
+            case 'string':
+                input = el('input', {type: 'text', id: id, name: name});
+                input.value = parameter.value;
+                break;
+            default:
+                return el('span', {class: 'parameter-fixed', id: id}, 'Passed on as without the form');
+        }
+        return input;
+    }
+
+    View.prototype.showParameterForm = function (button, step, parameters) {
+        var self = this;
+        this.closeParameterForm();
+        var form = el('form', {class: 'dpp-parameters-form', 'aria-label': 'Parameters for ' + step.project});
+        form.appendChild(el('h2', null, 'Build ' + step.project + ' with parameters'));
+        parameters.forEach(function (parameter, index) {
+            var id = 'dpp-parameter-' + self.index + '-' + index;
+            var row = el('div', {class: 'dpp-parameter-field'}, el('label', {for: id}, parameter.name));
+            row.appendChild(parameterInput(parameter, id));
+            if (parameter.description) {
+                row.appendChild(el('div', {class: 'dpp-parameter-description'}, parameter.description));
+            }
+            form.appendChild(row);
+        });
+        var cancel = el('button', {type: 'button', class: 'dpp-parameters-cancel'}, 'Cancel');
+        form.appendChild(el('div', {class: 'dpp-parameters-buttons'},
+            [el('button', {type: 'submit', class: 'dpp-parameters-submit'}, 'Build'), ' ', cancel]));
+        cancel.addEventListener('click', function () {
+            self.closeParameterForm();
+            button.disabled = false;
+        });
+        form.addEventListener('submit', function (event) {
+            event.preventDefault();
+            var params = {project: step.project, upstream: step.upstream, buildId: step.buildId};
+            Array.prototype.forEach.call(form.querySelectorAll('[name]'), function (field) {
+                params[field.name] = field.type === 'checkbox' ? String(field.checked) : field.value;
+            });
+            self.closeParameterForm();
+            self.post(self.viewUrl + 'manualStep', params, 'trigger ' + step.project);
+        });
+        this.parameterForm = form;
+        this.root.insertBefore(form, this.errorDiv.nextSibling);
+        var first = form.querySelector('input, select, textarea');
+        if (first) {
+            first.focus();
+        }
+    };
+
+    View.prototype.closeParameterForm = function () {
+        if (this.parameterForm && this.parameterForm.parentNode) {
+            this.parameterForm.parentNode.removeChild(this.parameterForm);
+        }
+        this.parameterForm = null;
+    };
+
     View.prototype.onClick = function (event) {
         var target = event.target.closest ? event.target.closest('[data-action]') : null;
         if (!target || !this.root.contains(target)) {
@@ -1012,6 +1249,14 @@
         }
         var d = target.dataset;
         var viewUrl = this.viewUrl;
+        if (d.action === 'sub-pipeline') {
+            // a link or button inside the stage does its own thing
+            var inner = event.target.closest('a, button');
+            if (!inner || !target.contains(inner)) {
+                this.toggleSubPipeline(d.key);
+            }
+            return;
+        }
         switch (d.action) {
             case 'start':
                 event.preventDefault();
@@ -1019,7 +1264,7 @@
                 break;
             case 'manual':
                 target.disabled = true;
-                this.post(viewUrl + 'manualStep', {project: d.project, upstream: d.upstream, buildId: d.build}, 'trigger ' + d.project);
+                this.manualStep(target, {project: d.project, upstream: d.upstream, buildId: d.build});
                 break;
             case 'rebuild':
                 target.disabled = true;
@@ -1046,6 +1291,22 @@
                         : 'Stop the run? No further batch will start; the pipelines that are running go on.')) {
                     target.disabled = true;
                     this.post(viewUrl + 'stopConsolidated', {}, 'stop the consolidated pipeline');
+                }
+                break;
+            case 'copy-link':
+                // with no clipboard (an insecure origin), following the link opens the run instead
+                if (navigator.clipboard && navigator.clipboard.writeText) {
+                    event.preventDefault();
+                    navigator.clipboard.writeText(target.href).then(function () {
+                        target.classList.add('copied');
+                        target.title = 'Link copied';
+                        window.setTimeout(function () {
+                            target.classList.remove('copied');
+                            target.title = 'Copy a link to this run';
+                        }, 2000);
+                    }, function () {
+                        window.location.href = target.href;
+                    });
                 }
                 break;
             case 'page':

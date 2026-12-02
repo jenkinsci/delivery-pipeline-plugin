@@ -103,7 +103,7 @@ public class ConsolidatedRuns implements Saveable {
 
     /** What finding out where a pipeline stands needs of the view's options: nothing but the tasks. */
     private static final ViewSettings TASKS_ONLY = new ViewSettings(1, 1, 5, false, false, false, false, false, false,
-            false, false, false, false, false, false, false);
+            false, false, false, false, false, false, false, false);
 
     /**
      * A pipeline a run is started with.

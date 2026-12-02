@@ -17,6 +17,7 @@ If not, see <http://www.gnu.org/licenses/>.
 */
 package se.diabol.jenkins.pipeline.model;
 
+import hudson.model.Queue;
 import org.kohsuke.stapler.export.Exported;
 import org.kohsuke.stapler.export.ExportedBean;
 
@@ -31,35 +32,45 @@ import org.kohsuke.stapler.export.ExportedBean;
  * @param timestamp epoch milliseconds of the start (finished and running builds) or queue entry, 0 when unknown
  * @param duration milliseconds of a finished build, 0 otherwise
  * @param estimatedDuration estimated milliseconds of a running build, or -1
+ * @param why what a queued build waits for, as the queue says it ({@code Queue.Item.getWhy()}), or null
  */
 @ExportedBean(defaultVisibility = 100)
-public record Status(StatusType type, long timestamp, long duration, long estimatedDuration) {
+public record Status(StatusType type, long timestamp, long duration, long estimatedDuration, String why) {
 
     public static Status idle() {
-        return new Status(StatusType.IDLE, 0, 0, -1);
+        return new Status(StatusType.IDLE, 0, 0, -1, null);
     }
 
     public static Status disabled() {
-        return new Status(StatusType.DISABLED, 0, 0, -1);
+        return new Status(StatusType.DISABLED, 0, 0, -1, null);
     }
 
     public static Status queued(long since) {
-        return new Status(StatusType.QUEUED, since, 0, -1);
+        return queued(since, null);
+    }
+
+    public static Status queued(long since, String why) {
+        return new Status(StatusType.QUEUED, since, 0, -1, why);
+    }
+
+    /** The status of a build waiting in the queue: since when, and why it waits; idle when the item is gone. */
+    public static Status queued(Queue.Item item) {
+        return item == null ? idle() : queued(item.getInQueueSince(), item.getWhy());
     }
 
     public static Status running(long started, long estimatedDuration) {
-        return new Status(StatusType.RUNNING, started, 0, estimatedDuration);
+        return new Status(StatusType.RUNNING, started, 0, estimatedDuration, null);
     }
 
     public static Status pausedPendingInput(long started, long estimatedDuration) {
-        return new Status(StatusType.PAUSED_PENDING_INPUT, started, 0, estimatedDuration);
+        return new Status(StatusType.PAUSED_PENDING_INPUT, started, 0, estimatedDuration, null);
     }
 
     public static Status finished(StatusType type, long started, long duration) {
         if (!type.isFinished()) {
             throw new IllegalArgumentException(type + " is not a finished state");
         }
-        return new Status(type, started, duration, -1);
+        return new Status(type, started, duration, -1, null);
     }
 
     @Exported(name = "type")
@@ -73,10 +84,19 @@ public record Status(StatusType type, long timestamp, long duration, long estima
         return timestamp > 0 ? timestamp : null;
     }
 
-    /** Duration of a finished build, or the time a running build has been going on, in milliseconds. */
+    /** What a queued build waits for, or null. */
+    @Exported(name = "why")
+    public String why() {
+        return why;
+    }
+
+    /**
+     * Duration of a finished build, the time a running build has been going on, or the time a queued build has
+     * waited, in milliseconds.
+     */
     @Exported(name = "duration")
     public long exportedDuration() {
-        if (type.isActive()) {
+        if (type.isActive() || type == StatusType.QUEUED && timestamp > 0) {
             return Math.max(0, System.currentTimeMillis() - timestamp);
         }
         return duration;
