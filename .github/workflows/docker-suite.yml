@@ -73,7 +73,7 @@ jobs:
       - name: Controller log
         if: always()
         run: mkdir -p docker/out && docker compose -f docker/docker-compose.yml logs jenkins > docker/out/jenkins.log 2>&1 || true
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: docker-large-board
