@@ -11,6 +11,10 @@ Release notes are generated on GitHub for every release:
   batches before and after it close and open around it, and the drawing shows the batches the run will make.
 - A consolidated pipeline no longer ends a batch early when a downstream job is between the queue and its first
   build: a pipeline's end is confirmed under the queue's lock.
+- **The view's error banner says what went wrong and what to do** instead of "Error communicating to server!": an
+  ended session (after a controller restart) offers to sign in again, a restart or an unreachable server shows amber
+  and clears by itself, and each says how old the board is. The stage arrows are redrawn when the banner shows or
+  goes, instead of staying where the stages were before it pushed them down.
 - **A stage opens into its sub-pipeline.** With the view's new *Open stages into their sub-pipelines* option, a
   Pipeline run's stages stay its own and the runs each stage started open under the stage graph on a click: the
   pipeline a `SubPipelineAction` (public API, and the `subPipeline` step) on the stage's run names, or else the builds
