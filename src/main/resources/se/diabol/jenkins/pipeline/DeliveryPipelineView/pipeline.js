@@ -12,6 +12,7 @@
     'use strict';
 
     var REQUEST_TIMEOUT = 60000;
+    var REFUSED_BACKOFF_CAP = 300000;  // after refusals the polls slow down to one every five minutes at most
     var CONNECTOR_STUB = 25;
     var CONNECTOR_GAP = 2;
     var CONNECTOR_ANCHOR_OFFSET = 37;
@@ -236,6 +237,7 @@
         this.liveTasks = [];
         this.openSubPipeline = null;  // the key of the stage whose sub-pipeline is open; one at a time
         this.timer = null;
+        this.refusals = 0;  // polls Jenkins refused (401/403) in a row; each one doubles the wait before the next
     }
 
     View.prototype.start = function () {
@@ -253,6 +255,13 @@
         window.addEventListener('resize', function () {
             self.drawConnectors();
         });
+        document.addEventListener('visibilitychange', function () {
+            // someone is looking again: a board backing off after refusals checks now rather than minutes from now
+            if (!document.hidden && self.refusals > 0) {
+                window.clearTimeout(self.timer);
+                self.poll();
+            }
+        });
         this.poll();
     };
 
@@ -265,13 +274,29 @@
             + (this.run ? '&run=' + this.run : '') + '&fullscreen=' + this.fullscreen);
     };
 
+    /** The wait before the next poll: the update interval, doubled for each refusal in a row after the first. */
+    View.prototype.pollDelay = function () {
+        var interval = Math.max(1, this.settings.updateInterval) * 1000;
+        if (this.refusals <= 1) {
+            return interval;
+        }
+        var cap = Math.max(interval, REFUSED_BACKOFF_CAP);
+        return Math.min(cap, interval * Math.pow(2, Math.min(this.refusals - 1, 30)));
+    };
+
     View.prototype.schedule = function () {
         var self = this;
         window.clearTimeout(this.timer);
+        this.nextPollAt = Date.now() + this.pollDelay();
         this.timer = window.setTimeout(function () {
             self.poll();
-        }, Math.max(1, this.settings.updateInterval) * 1000);
+        }, this.nextPollAt - Date.now());
     };
+
+    /** Whether Jenkins refused the poll for who sent it: polling again soon would only be refused again. */
+    function refused(error) {
+        return !!error && (error.status === 401 || error.status === 403);
+    }
 
     View.prototype.poll = function () {
         var self = this;
@@ -305,6 +330,7 @@
             return response.json();
         }).then(function (data) {
             window.clearTimeout(timeout);
+            self.refusals = 0;
             if (data === null) {
                 self.unchanged();
             } else {
@@ -313,9 +339,10 @@
             self.schedule();
         }).catch(function (error) {
             window.clearTimeout(timeout);
+            self.refusals = refused(error) ? self.refusals + 1 : 0;
+            self.schedule();
             var problem = self.pollProblem(error);
             self.showError(problem.text, problem);
-            self.schedule();
         });
     };
 
@@ -324,14 +351,21 @@
         if (!this.lastUpdate) {
             return 'This board has not loaded yet';
         }
-        var date = new Date(this.lastUpdate);
-        var time;
+        return 'This board is from ' + clockTime(new Date(this.lastUpdate));
+    };
+
+    function clockTime(date) {
         try {
-            time = date.toLocaleTimeString([], {hour: 'numeric', minute: '2-digit'});
+            return date.toLocaleTimeString([], {hour: 'numeric', minute: '2-digit'});
         } catch (e) {
-            time = date.toTimeString().slice(0, 5);
+            return date.toTimeString().slice(0, 5);
         }
-        return 'This board is from ' + time;
+    }
+
+    /** When the next poll is due, for a banner over a board that backs off: a clock time, since the wait grows. */
+    View.prototype.nextCheck = function () {
+        return 'It checks again ' + (this.nextPollAt - Date.now() < 60000 ? 'in under a minute'
+            : 'at ' + clockTime(new Date(this.nextPollAt)));
     };
 
     /**
@@ -343,12 +377,12 @@
         var stale = this.staleSince();
         var every = 'trying again every ' + Math.max(1, this.settings.updateInterval) + ' s';
         if (status === 401 || (status === 403 && (!error.user || error.user === 'anonymous'))) {
-            return {text: 'Your Jenkins session has ended, so this board stopped updating. ' + stale + '.',
-                reload: 'Reload to sign in again'};
+            return {text: 'Your Jenkins session has ended, so this board stopped updating. ' + stale + '. '
+                + this.nextCheck() + '.', reload: 'Reload to sign in again'};
         }
         if (status === 403) {
             return {text: 'You (' + error.user + ') may no longer read this view, so this board stopped updating. '
-                + stale + '.'};
+                + stale + '. ' + this.nextCheck() + '.'};
         }
         if (status === 502 || status === 503 || status === 504) {
             return {text: 'Jenkins is not answering (' + error.message + '), most likely a restart. ' + stale + '; '

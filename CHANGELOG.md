@@ -16,6 +16,10 @@ Release notes are generated on GitHub for every release:
   ended session (after a controller restart) offers to sign in again, a restart or an unreachable server shows amber
   and clears by itself, and each says how old the board is. The stage arrows are redrawn when the banner shows or
   goes, instead of staying where the stages were before it pushed them down.
+- **A board Jenkins refuses polls less and less often.** After a 401 or 403 (the session ended, or Read was
+  taken away) the wait before the next poll doubles with each refusal, from the update interval up to five minutes,
+  and the banner says when it checks again; coming back to the tab checks at once, and the first answer returns the
+  board to its interval. A restart's 502/503/504 or no answer still retries at the interval.
 - **A stage opens into its sub-pipeline.** With the view's new *Open stages into their sub-pipelines* option, a
   Pipeline run's stages stay its own and the runs each stage started open under the stage graph on a click: the
   pipeline a `SubPipelineAction` (public API, and the `subPipeline` step) on the stage's run names, or else the builds

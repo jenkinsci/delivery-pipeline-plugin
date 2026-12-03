@@ -33,12 +33,18 @@ import hudson.model.Item;
 import hudson.model.Result;
 import hudson.model.View;
 import hudson.tasks.BuildTrigger;
+import java.io.IOException;
 import java.net.URL;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import jenkins.model.Jenkins;
 import net.sf.json.JSONObject;
+import org.htmlunit.WebRequest;
+import org.htmlunit.WebResponse;
 import org.htmlunit.html.DomNode;
 import org.htmlunit.html.HtmlPage;
+import org.htmlunit.util.WebConnectionWrapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.jvnet.hudson.test.JenkinsRule;
@@ -135,6 +141,66 @@ class ViewPermissionsTest {
             assertThat("the banner offers a reload", action == null ? "" : action.getTextContent(),
                     is("Reload to sign in again"));
             assertThat(page.querySelector(".dpp-error.dpp-error-retrying") == null, is(true));
+        }
+    }
+
+    /** When the board asked for its model, in milliseconds, for each poll from here on. */
+    private static List<Long> recordPolls(JenkinsRule.WebClient client) {
+        List<Long> polls = Collections.synchronizedList(new ArrayList<>());
+        new WebConnectionWrapper(client) {
+            @Override
+            public WebResponse getResponse(WebRequest request) throws IOException {
+                if (request.getUrl().getPath().endsWith("/api/json")) {
+                    polls.add(System.currentTimeMillis());
+                }
+                return super.getResponse(request);
+            }
+        };
+        return polls;
+    }
+
+    private static List<Long> since(List<Long> polls, long start) {
+        synchronized (polls) {
+            return polls.stream().filter(time -> time >= start).toList();
+        }
+    }
+
+    @Test
+    void aBoardJenkinsRefusesPollsLessAndLessOftenUntilTheSessionIsBack() throws Exception {
+        view.setUpdateInterval(1);
+        try (JenkinsRule.WebClient client = jsClient(jenkins).login("insider")) {
+            List<Long> polls = recordPolls(client);
+            HtmlPage page = render(jenkins, client, view.getViewUrl());
+            client.getCookieManager().clearCookies();
+            waitFor(() -> errorText(page).contains("session has ended"));
+            long refused = System.currentTimeMillis();
+            // refused polls wait 1, 2 and 4 s: three in nine seconds, where an unchanged board polls nine times
+            Thread.sleep(9000);
+            List<Long> backingOff = since(polls, refused);
+            assertThat("polls after the first refusal: " + backingOff, backingOff.size() <= 4, is(true));
+            assertThat("polls after the first refusal: " + backingOff, backingOff.size() >= 2, is(true));
+            long lastGap = backingOff.get(backingOff.size() - 1) - backingOff.get(backingOff.size() - 2);
+            assertThat("the wait has grown past the interval: " + backingOff, lastGap >= 1800, is(true));
+            assertThat(errorText(page), containsString("It checks again "));
+            assertThat(errorText(page), not(containsString("every")));
+
+            // signing in again elsewhere in the browser, then coming back to the tab: it checks at once
+            try (JenkinsRule.WebClient other = staticClient(jenkins).login("insider")) {
+                for (var cookie : other.getCookieManager().getCookies()) {
+                    client.getCookieManager().addCookie(cookie);
+                }
+            }
+            long back = System.currentTimeMillis();
+            page.executeJavaScript("document.dispatchEvent(new Event('visibilitychange'))");
+            waitFor(() -> errorText(page).isEmpty());
+            assertThat("the banner clears once Jenkins answers", errorText(page), is(""));
+            assertThat("coming back to the tab checked at once, not after the 8 s wait",
+                    System.currentTimeMillis() - back < 4000, is(true));
+
+            long recovered = System.currentTimeMillis();
+            Thread.sleep(4000);
+            List<Long> normal = since(polls, recovered);
+            assertThat("polls back at the 1 s interval: " + normal, normal.size() >= 3, is(true));
         }
     }
 }

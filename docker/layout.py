@@ -115,7 +115,8 @@ with sync_playwright() as p:
             page.wait_for_timeout(500)
             checked_arrows += arrows(page, 'Simple (error banner shown)')
             banner = page.inner_text('.dpp-error')
-            if not banner.startswith('Your Jenkins session has ended') or 'Reload to sign in again' not in banner:
+            if (not banner.startswith('Your Jenkins session has ended') or 'Reload to sign in again' not in banner
+                    or 'It checks again' not in banner or 'every' in banner):
                 failures.append(f'Simple: a 403 for an anonymous request says {banner!r}')
             page.unroute('**/api/json?page=*')
             page.route('**/api/json?page=*', lambda route: route.fulfill(status=503, body='Service Unavailable'))
