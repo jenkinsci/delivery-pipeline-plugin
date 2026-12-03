@@ -1,0 +1,4 @@
+<div>Makes a run of the consolidated pipeline build this pipeline in a batch of its own, with nothing else beside it,
+whatever the number of concurrent pipelines: such as a deploy of the Jenkins controller itself, which cannot happen
+while other deploys run. The pipeline keeps its place in the order; the batch before it closes early and the pipelines
+after it start a new one. When the initial job names a folder, every pipeline of the folder runs alone.</div>

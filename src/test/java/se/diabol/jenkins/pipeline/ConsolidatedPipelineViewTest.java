@@ -168,6 +168,54 @@ class ConsolidatedPipelineViewTest {
         assertThat(view.getComponents().get(0).consolidated(), nullValue());
     }
 
+    /** Marks the view's pipelines that start with the given jobs to run alone. */
+    private static void runAlone(DeliveryPipelineView view, String... jobs) {
+        List<DeliveryPipelineView.ComponentSpec> specs = new ArrayList<>(view.getComponentSpecs());
+        for (DeliveryPipelineView.ComponentSpec spec : specs) {
+            spec.setRunAlone(List.of(jobs).contains(spec.getFirstJob()));
+        }
+        view.setComponentSpecs(specs);
+    }
+
+    private static List<List<String>> batchesOf(Component component) {
+        List<List<String>> batches = new ArrayList<>();
+        for (Stage stage : component.pipelines().get(0).stages()) {
+            batches.add(taskNames(stage));
+        }
+        return batches;
+    }
+
+    @Test
+    void aPipelineThatRunsAloneHasABatchToItselfInTheDrawingAndInTheRun() throws Exception {
+        DeliveryPipelineView view = view("All", 2, 0, "t", "a", "b", "c", "g", "d", "j");
+        runAlone(view, "t", "g", "j");
+        List<List<String>> drawn = batchesOf(consolidatedOf(view));
+        assertThat(drawn, contains(List.of("Pipeline t"), List.of("Pipeline a", "Pipeline b"), List.of("Pipeline c"),
+                List.of("Pipeline g"), List.of("Pipeline d"), List.of("Pipeline j")));
+        assertThat(consolidatedOf(view).consolidated().batches(), is(6));
+
+        view.doStartConsolidated();
+        Component running = consolidatedOf(view);
+        assertThat(running.consolidated().state(), is(Consolidated.RUNNING));
+        assertThat("the run keeps to the plan it was drawn with", batchesOf(running), is(drawn));
+        assertThat(running.consolidated().batches(), is(6));
+        assertThat(taskNames(running.pipelines().get(0).stages().get(0)), contains("Pipeline t"));
+
+        Consolidated finished = await(view, "the run has finished", c -> Consolidated.FINISHED.equals(c.state()));
+        assertThat(finished.batch(), is(6));
+        assertThat(finished.finished(), is(7));
+        assertThat(batchesOf(consolidatedOf(view)), is(drawn));
+        // the pipeline that ran alone started only when the batch before it had come to an end, and nothing beside it
+        FreeStyleProject g = (FreeStyleProject) jenkins.getInstance().getItem("g");
+        FreeStyleProject c = (FreeStyleProject) jenkins.getInstance().getItem("c");
+        FreeStyleProject d = (FreeStyleProject) jenkins.getInstance().getItem("d");
+        long gStart = g.getLastBuild().getStartTimeInMillis();
+        long gEnd = gStart + g.getLastBuild().getDuration();
+        assertThat("c ended before g started", c.getLastBuild().getStartTimeInMillis()
+                + c.getLastBuild().getDuration() <= gStart, is(true));
+        assertThat("d started after g ended", d.getLastBuild().getStartTimeInMillis() >= gEnd, is(true));
+    }
+
     @Test
     void aRunGoesThroughTheBatchesAndTheViewShowsItsOutcomeAfterwards() throws Exception {
         DeliveryPipelineView view = view("All", 2, 0, "a", "b", "c");

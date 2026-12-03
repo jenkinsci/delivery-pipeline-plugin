@@ -115,10 +115,11 @@ public final class ConsolidatedComponent {
     /** What a run started now would do, each pipeline with the outcome it had in the last run. */
     private static List<Entry> planned(ConsolidatedRun last, List<Target> targets, int size) {
         List<Entry> entries = new ArrayList<>();
+        int[] batches = ConsolidatedRuns.batchesOf(targets, size);
         for (int i = 0; i < targets.size(); i++) {
             Target target = targets.get(i);
             Entry before = last == null ? null : last.entryOf(target.jobFullName());
-            Entry entry = new Entry(target.name(), target.jobFullName(), target.lastJobFullName(), i / size + 1,
+            Entry entry = new Entry(target.name(), target.jobFullName(), target.lastJobFullName(), batches[i],
                     took(before) > 0 ? took(before) : target.estimate());
             if (before != null && before.isOver()) {
                 if (before.getBuildNumber() != null) {

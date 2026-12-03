@@ -106,6 +106,8 @@ class LegacyConfigurationTest {
         assertThat(view.getComponentSpecs().get(0).getName(), is("0"));
         assertThat(view.getComponentSpecs().get(0).getFirstJob(), is("Ancestry_Automated/build"));
         assertThat(view.getComponentSpecs().get(0).getLastJob(), nullValue());
+        assertThat("a view saved before runAlone runs its pipelines in batches", view.getComponentSpecs().get(0)
+                .isRunAlone(), is(false));
         assertThat(view.getNoOfPipelines(), is(4));
         assertThat(view.isShowAggregatedPipeline(), is(true));
         assertThat("the 1.x no-op sorter means none", view.getSorting(), is(Sorting.NONE.getId()));

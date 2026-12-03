@@ -283,6 +283,12 @@ at a time. Switch on *Show the consolidated pipeline* in the view's configuratio
 - *Sleep time between concurrent pipelines* (default 10 seconds): the pause after a batch has finished, before the
   next one starts.
 
+A component can also be marked *Run alone in the consolidated pipeline* (`runAlone`): a run then builds that pipeline
+in a batch of its own, with nothing beside it, whatever the number of concurrent pipelines, such as a deploy of the
+Jenkins controller itself, which cannot happen while other deploys run. The pipeline keeps its place in the order:
+the batch before it closes early and the pipelines after it start a new one. When the component's initial job names
+a folder, every pipeline of the folder runs alone. The component shows the batches as a run will make them.
+
 The view then shows a component named *Consolidated pipeline* first, across the whole width: a stage per batch,
 each leading to the next, and a task per pipeline with the status of that pipeline as a whole. With *Allow
 starting a pipeline* on, users who may build the first job of every pipeline get a button that runs them all and,
@@ -332,8 +338,13 @@ deliveryPipelineView('Ancestry_Automated/all pipelines') {
     pipelines {
         component('hivealpine', 'Ancestry_Automated/0/build_hivealpine_master')
         component('hivegolang', 'Ancestry_Automated/0/build_hivegolang_master')
+        component('controller', 'Ancestry_Automated/0/deploy_controller')
     }
     configure { view ->
+        // the controller's deploy runs in a batch of its own
+        view.componentSpecs[0].children().each { spec ->
+            if (spec.firstJob[0].text() == 'Ancestry_Automated/0/deploy_controller') spec.appendNode('runAlone', true)
+        }
         view / 'showConsolidatedPipeline'(true)
         view / 'noOfConcurrentPipelines'(3)
         view / 'sleepBetweenConcurrentPipelines'(10)

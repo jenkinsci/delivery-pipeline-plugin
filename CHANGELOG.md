@@ -6,6 +6,11 @@ Release notes are generated on GitHub for every release:
 
 ### Unreleased
 
+- **A consolidated pipeline's component can run alone.** With the component's new *Run alone in the consolidated
+  pipeline* option (`runAlone`), a run of the consolidated pipeline builds that pipeline in a batch of its own; the
+  batches before and after it close and open around it, and the drawing shows the batches the run will make.
+- A consolidated pipeline no longer ends a batch early when a downstream job is between the queue and its first
+  build: a pipeline's end is confirmed under the queue's lock.
 - **A stage opens into its sub-pipeline.** With the view's new *Open stages into their sub-pipelines* option, a
   Pipeline run's stages stay its own and the runs each stage started open under the stage graph on a click: the
   pipeline a `SubPipelineAction` (public API, and the `subPipeline` step) on the stage's run names, or else the builds

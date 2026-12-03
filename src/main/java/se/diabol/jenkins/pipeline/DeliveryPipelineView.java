@@ -61,6 +61,7 @@ import net.sf.json.JSONObject;
 import org.jenkinsci.Symbol;
 import org.kohsuke.stapler.AncestorInPath;
 import org.kohsuke.stapler.DataBoundConstructor;
+import org.kohsuke.stapler.DataBoundSetter;
 import org.kohsuke.stapler.HttpResponse;
 import org.kohsuke.stapler.HttpResponses;
 import org.kohsuke.stapler.QueryParameter;
@@ -491,7 +492,12 @@ public class DeliveryPipelineView extends View {
      * A pipeline the view is configured to show, before its builds are looked at: what it is called and where it
      * starts and ends, or why it cannot be shown.
      */
-    private record Slot(String name, Job<?, ?> first, String lastJobName, boolean showUpstream, String error) {
+    private record Slot(String name, Job<?, ?> first, String lastJobName, boolean showUpstream, String error,
+                        boolean runAlone) {
+
+        Slot(String name, Job<?, ?> first, String lastJobName, boolean showUpstream, String error) {
+            this(name, first, lastJobName, showUpstream, error, false);
+        }
     }
 
     /** The pipelines in the order of the configuration: the components, then what the regular expressions find. */
@@ -506,13 +512,14 @@ public class DeliveryPipelineView extends View {
                     slots.add(new Slot(spec.getName(), null, null, false, "No jobs in " + spec.getFirstJob() + " yet"));
                 }
                 for (Job<?, ?> job : jobs) {
+                    // every pipeline of a folder marked to run alone runs alone
                     slots.add(new Slot(spec.getName() + " / " + Functions.getRelativeDisplayNameFrom(job, group), job,
-                            null, spec.isShowUpstream(), null));
+                            null, spec.isShowUpstream(), null, spec.isRunAlone()));
                 }
                 continue;
             }
             slots.add(new Slot(spec.getName(), first, spec.getLastJob(), spec.isShowUpstream(),
-                    first == null ? "Could not find job " + spec.getFirstJob() : null));
+                    first == null ? "Could not find job " + spec.getFirstJob() : null, spec.isRunAlone()));
         }
         for (RegExpSpec spec : getRegexpFirstJobs()) {
             for (Map.Entry<String, Job<?, ?>> match : matches(spec.getRegexp()).entrySet()) {
@@ -562,7 +569,7 @@ public class DeliveryPipelineView extends View {
             if (last != null || slot.lastJobName() == null || slot.lastJobName().isBlank()) {
                 String first = slot.first().getFullName();
                 targets.add(new ConsolidatedRuns.Target(slot.name(), first, last == null ? null : last.getFullName(),
-                        durations.getOrDefault(first, -1L)));
+                        durations.getOrDefault(first, -1L), slot.runAlone()));
             }
         }
         return targets;
@@ -1150,6 +1157,8 @@ public class DeliveryPipelineView extends View {
         private String firstJob;
         private String lastJob;
         private boolean showUpstream;
+        /** Whether a run of the consolidated pipeline gives this pipeline a batch of its own; false when not saved. */
+        private boolean runAlone;
 
         @DataBoundConstructor
         public ComponentSpec(String name, String firstJob, String lastJob, boolean showUpstream) {
@@ -1183,16 +1192,29 @@ public class DeliveryPipelineView extends View {
             return showUpstream;
         }
 
+        /**
+         * Whether a run of the consolidated pipeline builds this pipeline in a batch of its own, with nothing else
+         * beside it, whatever the number of concurrent pipelines: such as a deploy of the controller itself.
+         */
+        public boolean isRunAlone() {
+            return runAlone;
+        }
+
+        @DataBoundSetter
+        public void setRunAlone(boolean runAlone) {
+            this.runAlone = runAlone;
+        }
+
         @Override
         public int hashCode() {
-            return java.util.Objects.hash(name, firstJob, lastJob, showUpstream);
+            return java.util.Objects.hash(name, firstJob, lastJob, showUpstream, runAlone);
         }
 
         @Override
         public boolean equals(Object other) {
             return other instanceof ComponentSpec spec && java.util.Objects.equals(name, spec.name)
                     && java.util.Objects.equals(firstJob, spec.firstJob) && java.util.Objects.equals(lastJob, spec.lastJob)
-                    && showUpstream == spec.showUpstream;
+                    && showUpstream == spec.showUpstream && runAlone == spec.runAlone;
         }
 
         @Extension

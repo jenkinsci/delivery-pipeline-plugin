@@ -46,8 +46,9 @@ class DeliveryPipelineViewConfigTest {
         jenkins.getInstance().createProject(WorkflowJob.class, "wf");
         DeliveryPipelineView view = new DeliveryPipelineView("Pipeline");
         view.setDescription("Our pipelines");
-        view.setComponentSpecs(List.of(
-                new DeliveryPipelineView.ComponentSpec("Comp", "build", "deploy", true),
+        DeliveryPipelineView.ComponentSpec alone = new DeliveryPipelineView.ComponentSpec("Comp", "build", "deploy", true);
+        alone.setRunAlone(true);
+        view.setComponentSpecs(List.of(alone,
                 new DeliveryPipelineView.ComponentSpec("Flow", "wf", null, false)));
         view.setRegexpFirstJobs(List.of(new DeliveryPipelineView.RegExpSpec("(build.*)", true)));
         view.setNoOfPipelines(4);
@@ -84,6 +85,8 @@ class DeliveryPipelineViewConfigTest {
         assertThat(spec.getFirstJob(), is("build"));
         assertThat(spec.getLastJob(), is("deploy"));
         assertThat(spec.isShowUpstream(), is(true));
+        assertThat(spec.isRunAlone(), is(true));
+        assertThat(saved.getComponentSpecs().get(1).isRunAlone(), is(false));
         assertThat("a Pipeline job survives the job picker", saved.getComponentSpecs().get(1).getFirstJob(), is("wf"));
         assertThat(saved.getRegexpFirstJobs().get(0).getRegexp(), is("(build.*)"));
         assertThat(saved.getRegexpFirstJobs().get(0).isShowUpstream(), is(true));
