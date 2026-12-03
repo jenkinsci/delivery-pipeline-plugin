@@ -19,6 +19,7 @@ package se.diabol.jenkins.pipeline;
 
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.contains;
+import static org.hamcrest.Matchers.containsInAnyOrder;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.hasSize;
@@ -214,6 +215,49 @@ class ConsolidatedPipelineViewTest {
         assertThat("c ended before g started", c.getLastBuild().getStartTimeInMillis()
                 + c.getLastBuild().getDuration() <= gStart, is(true));
         assertThat("d started after g ended", d.getLastBuild().getStartTimeInMillis() >= gEnd, is(true));
+    }
+
+    @Test
+    void everyPipelineARegularExpressionMarkedToRunAloneMatchesHasABatchToItselfInTheDrawingAndInTheRun()
+            throws Exception {
+        DeliveryPipelineView view = view("All", 2, 0, "a", "b", "c");
+        jenkins.createFreeStyleProject("deploy-x");
+        jenkins.createFreeStyleProject("deploy-y");
+        jenkins.createFreeStyleProject("e");
+        DeliveryPipelineView.RegExpSpec deploys = new DeliveryPipelineView.RegExpSpec("^deploy-(.*)$", false);
+        deploys.setRunAlone(true);
+        view.setRegexpFirstJobs(List.of(deploys, new DeliveryPipelineView.RegExpSpec("^(e)$", false)));
+        List<List<String>> drawn = batchesOf(consolidatedOf(view));
+        assertThat(drawn, hasSize(5));
+        assertThat(drawn.get(0), contains("Pipeline a", "Pipeline b"));
+        assertThat(drawn.get(1), contains("Pipeline c"));
+        assertThat("each match of the expression on its own", List.of(drawn.get(2), drawn.get(3)),
+                containsInAnyOrder(List.of("x"), List.of("y")));
+        assertThat("a match of an expression not marked is batched as before", drawn.get(4), contains("e"));
+        assertThat(consolidatedOf(view).consolidated().batches(), is(5));
+
+        view.doStartConsolidated();
+        Component running = consolidatedOf(view);
+        assertThat(running.consolidated().state(), is(Consolidated.RUNNING));
+        assertThat("the run keeps to the plan it was drawn with", batchesOf(running), is(drawn));
+
+        Consolidated finished = await(view, "the run has finished", c -> Consolidated.FINISHED.equals(c.state()));
+        assertThat(finished.batch(), is(5));
+        assertThat(finished.finished(), is(6));
+        assertThat(batchesOf(consolidatedOf(view)), is(drawn));
+        // each pipeline that ran alone started only when the batch before it had come to an end, and nothing beside it
+        List<FreeStyleProject> order = new ArrayList<>();
+        order.add((FreeStyleProject) jenkins.getInstance().getItem("c"));
+        order.add((FreeStyleProject) jenkins.getInstance().getItem("deploy-" + drawn.get(2).get(0)));
+        order.add((FreeStyleProject) jenkins.getInstance().getItem("deploy-" + drawn.get(3).get(0)));
+        order.add((FreeStyleProject) jenkins.getInstance().getItem("e"));
+        for (int i = 1; i < order.size(); i++) {
+            FreeStyleProject before = order.get(i - 1);
+            FreeStyleProject after = order.get(i);
+            assertThat(before.getName() + " ended before " + after.getName() + " started",
+                    before.getLastBuild().getStartTimeInMillis() + before.getLastBuild().getDuration()
+                            <= after.getLastBuild().getStartTimeInMillis(), is(true));
+        }
     }
 
     @Test

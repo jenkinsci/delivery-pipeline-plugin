@@ -523,7 +523,9 @@ public class DeliveryPipelineView extends View {
         }
         for (RegExpSpec spec : getRegexpFirstJobs()) {
             for (Map.Entry<String, Job<?, ?>> match : matches(spec.getRegexp()).entrySet()) {
-                slots.add(new Slot(match.getKey(), match.getValue(), null, spec.isShowUpstream(), null));
+                // every pipeline a regular expression marked to run alone matches runs alone
+                slots.add(new Slot(match.getKey(), match.getValue(), null, spec.isShowUpstream(), null,
+                        spec.isRunAlone()));
             }
         }
         return slots;
@@ -1341,6 +1343,8 @@ public class DeliveryPipelineView extends View {
     public static class RegExpSpec implements Describable<RegExpSpec> {
         private String regexp;
         private boolean showUpstream;
+        /** Whether a run of the consolidated pipeline gives this pipeline a batch of its own; false when not saved. */
+        private boolean runAlone;
 
         @DataBoundConstructor
         public RegExpSpec(String regexp, boolean showUpstream) {
@@ -1356,15 +1360,28 @@ public class DeliveryPipelineView extends View {
             return showUpstream;
         }
 
+        /**
+         * Whether a run of the consolidated pipeline builds each pipeline this expression matches in a batch of its
+         * own, with nothing else beside it, whatever the number of concurrent pipelines.
+         */
+        public boolean isRunAlone() {
+            return runAlone;
+        }
+
+        @DataBoundSetter
+        public void setRunAlone(boolean runAlone) {
+            this.runAlone = runAlone;
+        }
+
         @Override
         public int hashCode() {
-            return java.util.Objects.hash(regexp, showUpstream);
+            return java.util.Objects.hash(regexp, showUpstream, runAlone);
         }
 
         @Override
         public boolean equals(Object other) {
             return other instanceof RegExpSpec spec && java.util.Objects.equals(regexp, spec.regexp)
-                    && showUpstream == spec.showUpstream;
+                    && showUpstream == spec.showUpstream && runAlone == spec.runAlone;
         }
 
         @Extension

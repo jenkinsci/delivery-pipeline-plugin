@@ -6,9 +6,10 @@ Release notes are generated on GitHub for every release:
 
 ### Unreleased
 
-- **A consolidated pipeline's component can run alone.** With the component's new *Run alone in the consolidated
-  pipeline* option (`runAlone`), a run of the consolidated pipeline builds that pipeline in a batch of its own; the
-  batches before and after it close and open around it, and the drawing shows the batches the run will make.
+- **A pipeline can run alone in the consolidated pipeline.** *Run alone in the consolidated pipeline* (`runAlone`)
+  on a component, or on a regular expression for every pipeline it matches, gives the pipeline a batch of its own in
+  its place in the order, whatever the number of concurrent pipelines; the drawing between runs shows the same
+  batches a run builds.
 - A consolidated pipeline no longer ends a batch early when a downstream job is between the queue and its first
   build: a pipeline's end is confirmed under the queue's lock.
 - **The view's error banner says what went wrong and what to do** instead of "Error communicating to server!": an

@@ -68,7 +68,12 @@ class LegacyConfigurationTest {
             "  <fullScreenCss>/userContent/fullscreen.css</fullScreenCss>",
             "  <theme>default</theme>",
             "  <maxNumberOfVisiblePipelines>-1</maxNumberOfVisiblePipelines>",
-            "  <regexpFirstJobs/>",
+            "  <regexpFirstJobs>",
+            "    <se.diabol.jenkins.pipeline.DeliveryPipelineView_-RegExpSpec>",
+            "      <regexp>(deploy.*)</regexp>",
+            "      <showUpstream>false</showUpstream>",
+            "    </se.diabol.jenkins.pipeline.DeliveryPipelineView_-RegExpSpec>",
+            "  </regexpFirstJobs>",
             "  <description defined-in=\"se.diabol.jenkins.pipeline.DeliveryPipelineView\">Our pipelines</description>",
             "</se.diabol.jenkins.pipeline.DeliveryPipelineView>");
 
@@ -108,6 +113,9 @@ class LegacyConfigurationTest {
         assertThat(view.getComponentSpecs().get(0).getLastJob(), nullValue());
         assertThat("a view saved before runAlone runs its pipelines in batches", view.getComponentSpecs().get(0)
                 .isRunAlone(), is(false));
+        assertThat("so does a regular expression saved before runAlone", view.getRegexpFirstJobs().get(0)
+                .isRunAlone(), is(false));
+        assertThat(view.getRegexpFirstJobs().get(0).getRegexp(), is("(deploy.*)"));
         assertThat(view.getNoOfPipelines(), is(4));
         assertThat(view.isShowAggregatedPipeline(), is(true));
         assertThat("the 1.x no-op sorter means none", view.getSorting(), is(Sorting.NONE.getId()));

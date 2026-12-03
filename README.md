@@ -307,6 +307,13 @@ waiting in the queue any more, blocked queue items included, and that has been s
 chain downstream of the first build counts, or for a Pipeline job the run with the runs it started. A Pipeline run
 waiting at an `input` step holds its batch until someone answers; a manual step that nobody triggers does not.
 
+A pipeline that must not run beside any other, such as a deploy of the Jenkins controller itself, gets *Run alone in
+the consolidated pipeline* (`runAlone`) on its component or on its regular expression; for a regular expression, every
+pipeline it matches runs alone, and so does every pipeline of a folder a component names. Such a pipeline keeps its
+place in the order and gets a batch of its own, whatever the number of concurrent pipelines: the batch before it
+closes early, and the pipelines after it start a new one. The drawing between runs shows the same batches a run
+builds.
+
 That is the point of batches over simply starting everything. Take image builds that share an agent, where the
 clean-up job of each image is blocked while any build is running: started all at once, the builds keep the clean-ups
 in the queue until the last build is over, and the agent's disk fills up first. Run three at a time, the clean-ups
