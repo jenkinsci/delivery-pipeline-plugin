@@ -18,9 +18,7 @@ If not, see <http://www.gnu.org/licenses/>.
 package se.diabol.jenkins.pipeline;
 
 import static org.hamcrest.MatcherAssert.assertThat;
-import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.is;
-import static org.hamcrest.Matchers.not;
 
 import java.io.IOException;
 import java.net.URL;
@@ -73,7 +71,7 @@ final class PageTestSupport {
         HtmlPage page = client.getPage(new URL(jenkins.getURL(), relativeUrl));
         waitFor(() -> page.querySelector(".dpp-column") != null || !errorText(page).isEmpty());
         client.waitForBackgroundJavaScriptStartingBefore(500);
-        assertThat(errorText(page), not(containsString("Error")));
+        assertThat("no banner on a page that rendered", errorText(page), is(""));
         return page;
     }
 

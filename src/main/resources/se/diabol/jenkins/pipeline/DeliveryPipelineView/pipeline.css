@@ -33,6 +33,19 @@
     border-radius: 4px;
 }
 
+/* a banner that clears by itself once Jenkins answers again: a restart, the network */
+.dpp-error.dpp-error-retrying {
+    background-color: #f0ad4e;
+    color: #1f1f1f;
+}
+
+.dpp-error-action,
+.dpp-error-action:visited {
+    color: inherit;
+    font-weight: bold;
+    text-decoration: underline;
+}
+
 .dpp-message {
     font-size: 15px;
 }

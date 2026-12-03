@@ -22,7 +22,11 @@ import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.is;
 import static org.hamcrest.Matchers.not;
 import static se.diabol.jenkins.pipeline.PageTestSupport.body;
+import static se.diabol.jenkins.pipeline.PageTestSupport.errorText;
+import static se.diabol.jenkins.pipeline.PageTestSupport.jsClient;
+import static se.diabol.jenkins.pipeline.PageTestSupport.render;
 import static se.diabol.jenkins.pipeline.PageTestSupport.staticClient;
+import static se.diabol.jenkins.pipeline.PageTestSupport.waitFor;
 
 import hudson.model.FreeStyleProject;
 import hudson.model.Item;
@@ -33,6 +37,8 @@ import java.net.URL;
 import java.util.List;
 import jenkins.model.Jenkins;
 import net.sf.json.JSONObject;
+import org.htmlunit.html.DomNode;
+import org.htmlunit.html.HtmlPage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.jvnet.hudson.test.JenkinsRule;
@@ -113,6 +119,22 @@ class ViewPermissionsTest {
         }
         try (JenkinsRule.WebClient client = staticClient(jenkins).login("insider")) {
             assertThat(body(jenkins, client, "api/json?tree=views[name]"), containsString("Release"));
+        }
+    }
+
+    @Test
+    void aBoardWhoseSessionHasEndedSaysSoAndOffersToSignInAgain() throws Exception {
+        view.setUpdateInterval(1);
+        try (JenkinsRule.WebClient client = jsClient(jenkins).login("insider")) {
+            HtmlPage page = render(jenkins, client, view.getViewUrl());
+            client.getCookieManager().clearCookies();  // what a controller restart does to the browser's session
+            waitFor(() -> errorText(page).contains("session has ended"));
+            assertThat(errorText(page), containsString("Your Jenkins session has ended, so this board stopped updating."));
+            assertThat(errorText(page), containsString("This board is from "));
+            DomNode action = page.querySelector(".dpp-error a.dpp-error-action");
+            assertThat("the banner offers a reload", action == null ? "" : action.getTextContent(),
+                    is("Reload to sign in again"));
+            assertThat(page.querySelector(".dpp-error.dpp-error-retrying") == null, is(true));
         }
     }
 }
