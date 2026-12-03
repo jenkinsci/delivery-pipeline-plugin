@@ -430,7 +430,8 @@ public class ConsolidatedRuns implements Saveable {
         }
         // Jenkins takes a job off the queue and only then creates its build, both under the queue's lock, but what
         // outcomeOf reads is not: in between, a job of the pipeline is neither queued nor built and the pipeline
-        // looks over. Under the lock that moment cannot be seen, so an end is only ever confirmed there.
+        // looks over. Under the lock that moment cannot be seen, so an end is only ever confirmed there. The causes
+        // reach the new build only after the lock is released; outcomeOf counts a build not yet started as running.
         outcome = Queue.callWithLock(() -> outcomeOf(job, build, entry));
         if (outcome == null) {
             entry.quiet(0);
@@ -480,7 +481,7 @@ public class ConsolidatedRuns implements Saveable {
             worst = worse(worst, stage.status());
             for (Task task : stage.tasks()) {
                 StatusType type = task.status().type();
-                if (type == StatusType.QUEUED || type.isActive()) {
+                if (type == StatusType.QUEUED || type.isActive() || hasUnstartedBuild(task)) {
                     return null;
                 }
                 if (task.jobFullName() != null && task.buildNumber() != null
@@ -491,6 +492,21 @@ public class ConsolidatedRuns implements Saveable {
             }
         }
         return worst;
+    }
+
+    /**
+     * Whether the task's job has a build that an executor has created but not yet started. Jenkins copies the queue
+     * item's actions, its causes among them, onto a new build only after it has released the queue's lock, so until
+     * the build starts nothing ties it to the pipeline that triggered it: the task shows no build, and the job is no
+     * longer queued. Any such build of a job of the pipeline holds the pipeline open; it starts within moments.
+     */
+    private static boolean hasUnstartedBuild(Task task) {
+        if (task.jobFullName() == null) {
+            return false;
+        }
+        Job<?, ?> job = Jenkins.get().getItemByFullName(task.jobFullName(), Job.class);
+        Run<?, ?> newest = job == null ? null : job.getLastBuild();
+        return newest != null && newest.hasntStartedYet();
     }
 
     private static boolean isCompleted(Task task) {

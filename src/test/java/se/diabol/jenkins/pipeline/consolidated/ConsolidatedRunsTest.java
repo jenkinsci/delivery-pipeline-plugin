@@ -28,7 +28,10 @@ import static org.hamcrest.Matchers.nullValue;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.fail;
 
+import edu.umd.cs.findbugs.annotations.NonNull;
+import hudson.model.Action;
 import hudson.model.Build;
+import hudson.model.CauseAction;
 import hudson.model.FreeStyleBuild;
 import hudson.model.FreeStyleProject;
 import hudson.model.ItemGroup;
@@ -183,8 +186,9 @@ class ConsolidatedRunsTest {
     /**
      * Jenkins takes a job off the queue before it creates the job's build, and between the two the job is neither
      * queued nor built: a pipeline looked at then seems over although its last job is about to run. The build of
-     * {@link SlowStartProject} takes seconds to create, which holds that moment open; on a busy agent it is shorter,
-     * and with no settling time it once ended a run before its last clean-up ran.
+     * {@link SlowStartProject} takes seconds to create and seconds more to receive its causes, which holds both
+     * moments open; on a busy agent they are shorter, and with no settling time they ended runs before their last
+     * clean-up ran (Delivery_Pipeline build #33; PR #368's Windows leg).
      */
     @Test
     void aPipelineIsNotOverWhileItsLastJobIsBetweenTheQueueAndItsBuild() throws Exception {
@@ -228,7 +232,11 @@ class ConsolidatedRunsTest {
         }
     }
 
-    /** Created by an executor that holds the queue's lock, after the job has left the queue and before it is a build. */
+    /**
+     * Holds open both moments in which a downstream build is not yet tied to its pipeline: its creation, by an executor
+     * that holds the queue's lock after the job has left the queue, and the copying of the queue item's causes onto it,
+     * which Jenkins does after releasing the lock and before the build starts (a slow agent hit the second, PR #368).
+     */
     public static class SlowStartBuild extends Build<SlowStartProject, SlowStartBuild> {
 
         static final long PAUSE_MILLIS = 5_000;
@@ -240,6 +248,18 @@ class ConsolidatedRunsTest {
 
         public SlowStartBuild(SlowStartProject project, File dir) throws IOException {
             super(project, dir);
+        }
+
+        @Override
+        public void addAction(@NonNull Action action) {
+            if (action instanceof CauseAction && hasntStartedYet()) {
+                try {
+                    Thread.sleep(PAUSE_MILLIS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+            super.addAction(action);
         }
     }
 
