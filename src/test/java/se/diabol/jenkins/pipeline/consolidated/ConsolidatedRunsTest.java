@@ -28,17 +28,27 @@ import static org.hamcrest.Matchers.nullValue;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.fail;
 
+import edu.umd.cs.findbugs.annotations.NonNull;
+import hudson.model.Action;
+import hudson.model.Build;
+import hudson.model.CauseAction;
 import hudson.model.FreeStyleBuild;
 import hudson.model.FreeStyleProject;
+import hudson.model.ItemGroup;
 import hudson.model.Label;
 import hudson.model.ParametersDefinitionProperty;
 import hudson.model.Result;
 import hudson.model.StringParameterDefinition;
 import hudson.model.StringParameterValue;
+import hudson.model.TopLevelItem;
+import hudson.model.TopLevelItemDescriptor;
 import hudson.tasks.BuildTrigger;
+import java.io.File;
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Predicate;
+import jenkins.model.Jenkins;
 import org.jenkinsci.plugins.workflow.cps.CpsFlowDefinition;
 import org.jenkinsci.plugins.workflow.job.WorkflowJob;
 import org.junit.jupiter.api.AfterEach;
@@ -46,6 +56,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.jvnet.hudson.test.FailureBuilder;
 import org.jvnet.hudson.test.JenkinsRule;
+import org.jvnet.hudson.test.TestExtension;
 import org.jvnet.hudson.test.junit.jupiter.WithJenkins;
 import se.diabol.jenkins.pipeline.PipelineException;
 import se.diabol.jenkins.pipeline.consolidated.ConsolidatedRun.Entry;
@@ -170,6 +181,86 @@ class ConsolidatedRunsTest {
         assertThat(cause, notNullValue());
         assertThat(cause.getShortDescription(), is("Started by run #1 of the consolidated pipeline of view All"));
         assertThat("the clean-up of the last batch ran before the run ended", last("c").getLastBuild(), notNullValue());
+    }
+
+    /**
+     * Jenkins takes a job off the queue before it creates the job's build, and between the two the job is neither
+     * queued nor built: a pipeline looked at then seems over although its last job is about to run. The build of
+     * {@link SlowStartProject} takes seconds to create and seconds more to receive its causes, which holds both
+     * moments open; on a busy agent they are shorter, and with no settling time they ended runs before their last
+     * clean-up ran (Delivery_Pipeline build #33; PR #368's Windows leg).
+     */
+    @Test
+    void aPipelineIsNotOverWhileItsLastJobIsBetweenTheQueueAndItsBuild() throws Exception {
+        FreeStyleProject first = jenkins.createFreeStyleProject("a");
+        jenkins.getInstance().createProject(SlowStartProject.class, "a_prune");
+        first.getPublishersList().add(new BuildTrigger("a_prune", Result.FAILURE));
+        jenkins.getInstance().rebuildDependencyGraph();
+
+        runs.start(VIEW, "All", targets("a"), 1, 0, null, "tester");
+        ConsolidatedRun finished = await("the run has finished", run -> run.getState() == State.FINISHED);
+        assertThat(statuses(finished), contains(StatusType.SUCCESS));
+        SlowStartBuild prune = jenkins.getInstance().getItemByFullName("a_prune", SlowStartProject.class).getLastBuild();
+        assertThat("the clean-up ran before the run ended", prune, notNullValue());
+        assertThat("and had completed", prune.isLogUpdated(), is(false));
+    }
+
+    /** A freestyle-like job whose build takes {@link SlowStartBuild#PAUSE_MILLIS} to create once it has left the queue. */
+    public static class SlowStartProject extends hudson.model.Project<SlowStartProject, SlowStartBuild>
+            implements TopLevelItem {
+
+        public SlowStartProject(ItemGroup<?> parent, String name) {
+            super(parent, name);
+        }
+
+        @Override
+        protected Class<SlowStartBuild> getBuildClass() {
+            return SlowStartBuild.class;
+        }
+
+        @Override
+        public TopLevelItemDescriptor getDescriptor() {
+            return (TopLevelItemDescriptor) Jenkins.get().getDescriptorOrDie(SlowStartProject.class);
+        }
+
+        @TestExtension("aPipelineIsNotOverWhileItsLastJobIsBetweenTheQueueAndItsBuild")
+        public static class DescriptorImpl extends AbstractProjectDescriptor {
+            @Override
+            public TopLevelItem newInstance(ItemGroup parent, String name) {
+                return new SlowStartProject(parent, name);
+            }
+        }
+    }
+
+    /**
+     * Holds open both moments in which a downstream build is not yet tied to its pipeline: its creation, by an executor
+     * that holds the queue's lock after the job has left the queue, and the copying of the queue item's causes onto it,
+     * which Jenkins does after releasing the lock and before the build starts (a slow agent hit the second, PR #368).
+     */
+    public static class SlowStartBuild extends Build<SlowStartProject, SlowStartBuild> {
+
+        static final long PAUSE_MILLIS = 5_000;
+
+        public SlowStartBuild(SlowStartProject project) throws IOException, InterruptedException {
+            super(project);
+            Thread.sleep(PAUSE_MILLIS);
+        }
+
+        public SlowStartBuild(SlowStartProject project, File dir) throws IOException {
+            super(project, dir);
+        }
+
+        @Override
+        public void addAction(@NonNull Action action) {
+            if (action instanceof CauseAction && hasntStartedYet()) {
+                try {
+                    Thread.sleep(PAUSE_MILLIS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+            super.addAction(action);
+        }
     }
 
     @Test

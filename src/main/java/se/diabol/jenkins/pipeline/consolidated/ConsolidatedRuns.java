@@ -62,7 +62,8 @@ import se.diabol.jenkins.pipeline.source.ComponentSource;
 
 /**
  * Runs the consolidated pipelines of the views: the pipelines of a view a few at a time. A run takes the view's
- * pipelines in the order the view is configured in and cuts them into batches of the configured size. It builds the
+ * pipelines in the order the view is configured in and cuts them into batches of the configured size, a pipeline
+ * marked to run alone in a batch of its own ({@link #batchesOf}). It builds the
  * first job of every pipeline of a batch, waits until all of them have come to an end, sleeps for the configured
  * time and goes on with the next batch, whatever the outcome of the last one.
  *
@@ -111,11 +112,42 @@ public class ConsolidatedRuns implements Saveable {
      * @param estimate how long the pipeline took the last time it ran to its end, in milliseconds, or -1; it is what
      *                 the expected end of the run goes by until the pipeline has been through a run of its own
      */
-    public record Target(String name, String jobFullName, String lastJobFullName, long estimate) {
+    public record Target(String name, String jobFullName, String lastJobFullName, long estimate, boolean runAlone) {
+
+        public Target(String name, String jobFullName, String lastJobFullName, long estimate) {
+            this(name, jobFullName, lastJobFullName, estimate, false);
+        }
 
         public Target(String name, String jobFullName, String lastJobFullName) {
             this(name, jobFullName, lastJobFullName, -1);
         }
+    }
+
+    /**
+     * The 1-based batch of each target, in order: the targets keep their order, those that run alone get a batch
+     * each, and the others go {@code size} to a batch, a batch closing early where one that runs alone comes next.
+     * Without one that runs alone, the i-th target is in batch {@code i / size + 1}. Both the run that starts and
+     * the drawing of a run not yet started plan by this.
+     */
+    public static int[] batchesOf(List<Target> targets, int size) {
+        int perBatch = Math.max(1, size);
+        int[] batches = new int[targets.size()];
+        int batch = 0;
+        int filled = perBatch; // no batch open
+        for (int i = 0; i < targets.size(); i++) {
+            if (targets.get(i).runAlone()) {
+                batch++;
+                filled = perBatch;
+            } else {
+                if (filled >= perBatch) {
+                    batch++;
+                    filled = 0;
+                }
+                filled++;
+            }
+            batches[i] = batch;
+        }
+        return batches;
     }
 
     private Map<String, ConsolidatedRun> runs = new LinkedHashMap<>();
@@ -162,13 +194,14 @@ public class ConsolidatedRuns implements Saveable {
             long now = System.currentTimeMillis();
             runs.values().removeIf(run -> !run.isActive() && now - run.getFinishedAt() > KEPT_MILLIS);
             List<Entry> entries = new ArrayList<>();
+            int[] batches = batchesOf(targets, size);
             for (int i = 0; i < targets.size(); i++) {
                 Target target = targets.get(i);
                 Entry before = last == null ? null : last.entryOf(target.jobFullName());
                 boolean known = before != null && before.getDuration() > 0
                         && (before.getStatus() == StatusType.SUCCESS || before.getStatus() == StatusType.UNSTABLE);
                 // how long it took in the last run, which had the same company on the agents, before anything else
-                entries.add(new Entry(target.name(), target.jobFullName(), target.lastJobFullName(), i / size + 1,
+                entries.add(new Entry(target.name(), target.jobFullName(), target.lastJobFullName(), batches[i],
                         known ? before.getDuration() : target.estimate()));
             }
             long estimate = last != null && last.getState() == State.FINISHED
@@ -395,6 +428,15 @@ public class ConsolidatedRuns implements Saveable {
         if (now - entry.quietSince() < settleMillis()) {
             return changed;
         }
+        // Jenkins takes a job off the queue and only then creates its build, both under the queue's lock, but what
+        // outcomeOf reads is not: in between, a job of the pipeline is neither queued nor built and the pipeline
+        // looks over. Under the lock that moment cannot be seen, so an end is only ever confirmed there. The causes
+        // reach the new build only after the lock is released; outcomeOf counts a build not yet started as running.
+        outcome = Queue.callWithLock(() -> outcomeOf(job, build, entry));
+        if (outcome == null) {
+            entry.quiet(0);
+            return changed;
+        }
         long end = entry.quietSince();
         entry.over(outcome, end - entry.getSince(), null);
         LOG.log(Level.FINE, "{0}: {1} ended {2}", new Object[] {describe(run), entry.getName(), outcome});
@@ -439,7 +481,7 @@ public class ConsolidatedRuns implements Saveable {
             worst = worse(worst, stage.status());
             for (Task task : stage.tasks()) {
                 StatusType type = task.status().type();
-                if (type == StatusType.QUEUED || type.isActive()) {
+                if (type == StatusType.QUEUED || type.isActive() || hasUnstartedBuild(task)) {
                     return null;
                 }
                 if (task.jobFullName() != null && task.buildNumber() != null
@@ -450,6 +492,21 @@ public class ConsolidatedRuns implements Saveable {
             }
         }
         return worst;
+    }
+
+    /**
+     * Whether the task's job has a build that an executor has created but not yet started. Jenkins copies the queue
+     * item's actions, its causes among them, onto a new build only after it has released the queue's lock, so until
+     * the build starts nothing ties it to the pipeline that triggered it: the task shows no build, and the job is no
+     * longer queued. Any such build of a job of the pipeline holds the pipeline open; it starts within moments.
+     */
+    private static boolean hasUnstartedBuild(Task task) {
+        if (task.jobFullName() == null) {
+            return false;
+        }
+        Job<?, ?> job = Jenkins.get().getItemByFullName(task.jobFullName(), Job.class);
+        Run<?, ?> newest = job == null ? null : job.getLastBuild();
+        return newest != null && newest.hasntStartedYet();
     }
 
     private static boolean isCompleted(Task task) {

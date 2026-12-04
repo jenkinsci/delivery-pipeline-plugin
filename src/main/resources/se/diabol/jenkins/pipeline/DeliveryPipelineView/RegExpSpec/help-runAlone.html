@@ -1,0 +1,4 @@
+<div>Makes a run of the consolidated pipeline build each pipeline this regular expression matches in a batch of its
+own, with nothing else beside it, whatever the number of concurrent pipelines: such as a deploy of the Jenkins
+controller itself, which cannot happen while other deploys run. Each pipeline keeps its place in the order; the batch
+before it closes early and the pipelines after it start a new one.</div>

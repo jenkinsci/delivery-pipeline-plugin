@@ -12,6 +12,7 @@
     'use strict';
 
     var REQUEST_TIMEOUT = 60000;
+    var REFUSED_BACKOFF_CAP = 300000;  // after refusals the polls slow down to one every five minutes at most
     var CONNECTOR_STUB = 25;
     var CONNECTOR_GAP = 2;
     var CONNECTOR_ANCHOR_OFFSET = 37;
@@ -231,10 +232,12 @@
         this.run = query.run;  // when set, the view shows only this run of the component: ?component=N&run=B
         this.settings = {noOfColumns: 1, updateInterval: 5};
         this.lastRendered = null;
+        this.lastUpdate = null;  // when a poll last brought the board up to date
         this.relations = [];
         this.liveTasks = [];
         this.openSubPipeline = null;  // the key of the stage whose sub-pipeline is open; one at a time
         this.timer = null;
+        this.refusals = 0;  // polls Jenkins refused (401/403) in a row; each one doubles the wait before the next
     }
 
     View.prototype.start = function () {
@@ -252,6 +255,13 @@
         window.addEventListener('resize', function () {
             self.drawConnectors();
         });
+        document.addEventListener('visibilitychange', function () {
+            // someone is looking again: a board backing off after refusals checks now rather than minutes from now
+            if (!document.hidden && self.refusals > 0) {
+                window.clearTimeout(self.timer);
+                self.poll();
+            }
+        });
         this.poll();
     };
 
@@ -264,13 +274,29 @@
             + (this.run ? '&run=' + this.run : '') + '&fullscreen=' + this.fullscreen);
     };
 
+    /** The wait before the next poll: the update interval, doubled for each refusal in a row after the first. */
+    View.prototype.pollDelay = function () {
+        var interval = Math.max(1, this.settings.updateInterval) * 1000;
+        if (this.refusals <= 1) {
+            return interval;
+        }
+        var cap = Math.max(interval, REFUSED_BACKOFF_CAP);
+        return Math.min(cap, interval * Math.pow(2, Math.min(this.refusals - 1, 30)));
+    };
+
     View.prototype.schedule = function () {
         var self = this;
         window.clearTimeout(this.timer);
+        this.nextPollAt = Date.now() + this.pollDelay();
         this.timer = window.setTimeout(function () {
             self.poll();
-        }, Math.max(1, this.settings.updateInterval) * 1000);
+        }, this.nextPollAt - Date.now());
     };
+
+    /** Whether Jenkins refused the poll for who sent it: polling again soon would only be refused again. */
+    function refused(error) {
+        return !!error && (error.status === 401 || error.status === 403);
+    }
 
     View.prototype.poll = function () {
         var self = this;
@@ -294,12 +320,17 @@
                 return null;  // nothing changed since the last poll
             }
             if (!response.ok) {
-                throw new Error(response.status + ' ' + response.statusText);
+                var failure = new Error(response.status + (response.statusText ? ' ' + response.statusText : ''));
+                failure.status = response.status;
+                // Jenkins names who it took the request to be from when it refuses it: anonymous once the session is gone
+                failure.user = response.headers.get('X-You-Are-Authenticated-As');
+                throw failure;
             }
             self.etag = response.headers.get('ETag');
             return response.json();
         }).then(function (data) {
             window.clearTimeout(timeout);
+            self.refusals = 0;
             if (data === null) {
                 self.unchanged();
             } else {
@@ -308,20 +339,107 @@
             self.schedule();
         }).catch(function (error) {
             window.clearTimeout(timeout);
-            self.showError('Error communicating to server! ' + (error && error.message ? error.message : ''));
+            self.refusals = refused(error) ? self.refusals + 1 : 0;
             self.schedule();
+            var problem = self.pollProblem(error);
+            self.showError(problem.text, problem);
         });
     };
 
-    View.prototype.showError = function (message) {
+    /** The time of the last update the board shows, as a clock time, or that it has not loaded at all. */
+    View.prototype.staleSince = function () {
+        if (!this.lastUpdate) {
+            return 'This board has not loaded yet';
+        }
+        return 'This board is from ' + clockTime(new Date(this.lastUpdate));
+    };
+
+    function clockTime(date) {
+        try {
+            return date.toLocaleTimeString([], {hour: 'numeric', minute: '2-digit'});
+        } catch (e) {
+            return date.toTimeString().slice(0, 5);
+        }
+    }
+
+    /** When the next poll is due, for a banner over a board that backs off: a clock time, since the wait grows. */
+    View.prototype.nextCheck = function () {
+        return 'It checks again ' + (this.nextPollAt - Date.now() < 60000 ? 'in under a minute'
+            : 'at ' + clockTime(new Date(this.nextPollAt)));
+    };
+
+    /**
+     * What a failed poll means for whoever looks at the board: whether it is still current, why not, and what to do.
+     * Returns the text, whether the board keeps trying by itself (retrying) and whether a reload is what helps.
+     */
+    View.prototype.pollProblem = function (error) {
+        var status = error && error.status;
+        var stale = this.staleSince();
+        var every = 'trying again every ' + Math.max(1, this.settings.updateInterval) + ' s';
+        if (status === 401 || (status === 403 && (!error.user || error.user === 'anonymous'))) {
+            return {text: 'Your Jenkins session has ended, so this board stopped updating. ' + stale + '. '
+                + this.nextCheck() + '.', reload: 'Reload to sign in again'};
+        }
+        if (status === 403) {
+            return {text: 'You (' + error.user + ') may no longer read this view, so this board stopped updating. '
+                + stale + '. ' + this.nextCheck() + '.'};
+        }
+        if (status === 502 || status === 503 || status === 504) {
+            return {text: 'Jenkins is not answering (' + error.message + '), most likely a restart. ' + stale + '; '
+                + every + '.', retrying: true};
+        }
+        if (!status) {
+            var reason = error && error.name === 'AbortError'
+                ? 'the request timed out after ' + Math.round(REQUEST_TIMEOUT / 1000) + ' s'
+                : (error && error.message ? error.message : 'no answer');
+            return {text: 'Cannot reach Jenkins: ' + reason + '. ' + stale + '; ' + every + '.', retrying: true};
+        }
+        return {text: 'Jenkins answered ' + error.message + ' to the board\'s update, so it stopped updating. '
+            + stale + '.', link: {text: 'Open the response', href: this.apiUrl()}};
+    };
+
+    /**
+     * Shows the banner above the stages. options.retrying makes it amber (it clears by itself), options.reload adds a
+     * link reloading the page, options.link {text, href} a link to follow.
+     */
+    View.prototype.showError = function (message, options) {
+        options = options || {};
+        var shown = !this.errorDiv.hidden;
         clear(this.errorDiv);
         this.errorDiv.appendChild(document.createTextNode(message));
+        if (options.reload) {
+            this.errorDiv.appendChild(document.createTextNode(' '));
+            this.errorDiv.appendChild(el('a', {href: window.location.href, class: 'dpp-error-action'}, options.reload));
+        } else if (options.link) {
+            this.errorDiv.appendChild(document.createTextNode(' '));
+            this.errorDiv.appendChild(el('a', {href: options.link.href, class: 'dpp-error-action', target: '_blank',
+                rel: 'noopener'}, options.link.text));
+        }
+        if (options.retrying) {
+            this.errorDiv.classList.add('dpp-error-retrying');
+        } else {
+            this.errorDiv.classList.remove('dpp-error-retrying');
+        }
         this.errorDiv.hidden = false;
+        if (!shown) {
+            this.redrawConnectors();  // the banner pushes the stages down under arrows drawn without it
+        }
     };
 
     View.prototype.hideError = function () {
+        var shown = !this.errorDiv.hidden;
         this.errorDiv.hidden = true;
         clear(this.errorDiv);
+        if (shown) {
+            this.redrawConnectors();
+        }
+    };
+
+    /** Redraws the arrows after something above the stages changed height, once there are arrows to draw. */
+    View.prototype.redrawConnectors = function () {
+        if (this.relations && this.relations.length) {
+            this.drawConnectors();
+        }
     };
 
     /** What must be the same for the page to be left alone: everything but the parts that tick while a build runs. */
@@ -336,6 +454,7 @@
 
     /** A poll that found the model unchanged: only the texts that tell time move on. */
     View.prototype.unchanged = function () {
+        this.lastUpdate = Date.now();
         this.hideError();
         if (this.lastComponents) {
             this.updateLive(this.lastComponents);
@@ -344,6 +463,7 @@
     };
 
     View.prototype.refresh = function (data) {
+        this.lastUpdate = Date.now();
         this.hideError();
         this.settings = data.settings || this.settings;
         if (data.serverTime) {
